@@ -442,7 +442,7 @@ fn show(req: &NotificationRequest) {
 pub const WINDOWS_AUMID: &str = "me.zalux.desktop";
 
 /// Đăng ký AppUserModelID trong HKCU (`Software\Classes\AppUserModelId\me.zalux.desktop`)
-/// với `DisplayName = "Zalux"` + `IconUri` trỏ tới `zalux.png` và gọi
+/// với `DisplayName = "Zalux"` + `IconUri` trỏ tới `peaZa.png` và gọi
 /// `SetCurrentProcessExplicitAppUserModelID`. Không cần quyền quản trị, hoạt động cho cả
 /// bản cài đặt Setup lẫn bản Portable `.zip`.
 #[cfg(target_os = "windows")]
@@ -459,9 +459,9 @@ pub fn ensure_windows_aumid_registered() {
 
     let data_dir = super::window_state::shell_data_dir();
     let _ = std::fs::create_dir_all(&data_dir);
-    let icon_path = data_dir.join("zalux.png");
+    let icon_path = data_dir.join("peaZa.png");
     if !icon_path.is_file() {
-        let _ = std::fs::write(&icon_path, include_bytes!("../../assets/zalux.png"));
+        let _ = std::fs::write(&icon_path, include_bytes!("../../assets/peaZa.png"));
     }
 
     let subkey = to_wide(&format!(

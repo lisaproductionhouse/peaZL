@@ -1,7 +1,7 @@
 //! Sinh mã QR chuyển khoản ngân hàng chuẩn EMVCo / NAPAS 247 100% OFFLINE bằng Rust thuần:
 //! - Không gửi mã BIN, số tài khoản hay tên chủ thẻ ra bất kỳ máy chủ bên thứ ba nào.
 //! - Mã hoá mức sửa lỗi `QrCodeEcc::High` (khôi phục tới 30% dữ liệu) và ghép logo Zalux
-//!   (`assets/zalux.png`) gọn ở chính giữa (~19% cạnh QR, kèm viền trắng bo góc) nên mọi ứng dụng
+//!   (`assets/peaZa.png`) gọn ở chính giữa (~19% cạnh QR, kèm viền trắng bo góc) nên mọi ứng dụng
 //!   ngân hàng Việt Nam quét nhạy tức thì mà vẫn giữ diện mạo đồng bộ.
 
 use std::collections::HashMap;
@@ -13,7 +13,7 @@ use image::imageops::FilterType;
 use image::{ImageBuffer, ImageFormat, Rgba, RgbaImage};
 use qrcodegen::{QrCode, QrCodeEcc};
 
-const ZALUX_LOGO_PNG: &[u8] = include_bytes!("../../assets/zalux.png");
+const ZALUX_LOGO_PNG: &[u8] = include_bytes!("../../assets/peaZa.png");
 
 fn tlv(tag: &str, value: &str) -> String {
     format!("{tag}{:02}{value}", value.len())

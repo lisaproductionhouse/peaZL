@@ -89,7 +89,7 @@ assets = [
     ["target/release/peaZL", "usr/bin/peaZL", "755"],
     ["packaging/linux/peaZL.desktop", "usr/share/applications/peaZL.desktop", "644"],
     ["packaging/linux/io.zalux.ZaluxR.metainfo.xml", "usr/share/metainfo/io.zalux.ZaluxR.metainfo.xml", "644"],
-    ["assets/zalux.png", "usr/share/icons/hicolor/256x256/apps/peaZL.png", "644"],
+    ["assets/peaZa.png", "usr/share/icons/hicolor/256x256/apps/peaZL.png", "644"],
 ]
 
 [package.metadata.generate-rpm]
@@ -97,7 +97,7 @@ assets = [
     { source = "target/release/peaZL", dest = "/usr/bin/peaZL", mode = "755" },
     { source = "packaging/linux/peaZL.desktop", dest = "/usr/share/applications/peaZL.desktop", mode = "644" },
     { source = "packaging/linux/io.zalux.ZaluxR.metainfo.xml", dest = "/usr/share/metainfo/io.zalux.ZaluxR.metainfo.xml", mode = "644" },
-    { source = "assets/zalux.png", dest = "/usr/share/icons/hicolor/256x256/apps/peaZL.png", mode = "644" },
+    { source = "assets/peaZa.png", dest = "/usr/share/icons/hicolor/256x256/apps/peaZL.png", mode = "644" },
 ]
 
 [package.metadata.generate-rpm.requires]

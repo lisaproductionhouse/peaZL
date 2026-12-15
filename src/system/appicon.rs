@@ -10,7 +10,7 @@
 //! không cần quyền quản trị) theo chuẩn XDG Desktop Entry:
 //!
 //! - `$XDG_DATA_HOME/icons/hicolor/256x256/apps/peaZL.png` — logo app
-//!   (resize từ `assets/zalux.png` nhúng trong binary);
+//!   (resize từ `assets/peaZa.png` nhúng trong binary);
 //! - `$XDG_DATA_HOME/applications/peaZL.desktop` — entry `StartupWMClass=
 //!   peaZL`, trùng binary name (WM_CLASS/app_id GTK lấy từ prgname) → cả X11
 //!   (WM_CLASS) lẫn Wayland (app_id) match đúng app.
@@ -169,7 +169,7 @@ pub fn ensure_installed() {
             .ok()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| APP_ID.to_string());
-        match install_into(&data_dir, &exe, include_bytes!("../../assets/zalux.png")) {
+        match install_into(&data_dir, &exe, include_bytes!("../../assets/peaZa.png")) {
             Ok(()) => {
                 let (_, entry) = identity_paths(&data_dir);
                 info!("[shell] appicon: identity sẵn sàng ({})", entry.display());
@@ -235,7 +235,7 @@ mod tests {
     /// Appicon size: resize PNG nhúng đúng 256×256, PNG hợp lệ, không rỗng.
     #[test]
     fn icon_resizes_to_hicolor_size() {
-        let bytes = resize_png(include_bytes!("../../assets/zalux.png"), ICON_SIZE).unwrap();
+        let bytes = resize_png(include_bytes!("../../assets/peaZa.png"), ICON_SIZE).unwrap();
         assert!(bytes.len() > 32);
         let img = image::load_from_memory(&bytes).unwrap();
         assert_eq!((img.width(), img.height()), (ICON_SIZE, ICON_SIZE));
@@ -264,7 +264,7 @@ mod tests {
     #[test]
     fn install_creates_both_files_idempotent() {
         let dir = temp_dir("fresh");
-        let png = include_bytes!("../../assets/zalux.png");
+        let png = include_bytes!("../../assets/peaZa.png");
         install_into(&dir, "/bin/peaZL", png).unwrap();
         let (icon, entry) = identity_paths(&dir);
         assert!(icon.exists());
@@ -294,7 +294,7 @@ mod tests {
         install_into(
             &dir,
             "/bin/peaZL",
-            include_bytes!("../../assets/zalux.png"),
+            include_bytes!("../../assets/peaZa.png"),
         )
         .unwrap();
         assert_eq!(
@@ -314,7 +314,7 @@ mod tests {
         install_into(
             &dir,
             "/bin/peaZL",
-            include_bytes!("../../assets/zalux.png"),
+            include_bytes!("../../assets/peaZa.png"),
         )
         .unwrap();
         assert_eq!(std::fs::read(&icon).unwrap(), b"user icon bytes");

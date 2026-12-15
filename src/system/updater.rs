@@ -923,7 +923,7 @@ const WINDOWS_EXPAND_ARCHIVE_CMD: &str =
     "Expand-Archive -LiteralPath $env:ZALUX_UPDATE_ZIP -DestinationPath $env:ZALUX_UPDATE_DEST -Force";
 
 /// Đồng bộ các tài nguyên đi kèm gói Windows (`bin/ffmpeg.exe`, `bin/ffprobe.exe`,
-/// `bin/FFMPEG-LICENSE.txt`, `zalux.png`, `zalux.ico`) từ thư mục giải nén sang thư mục cài đặt.
+/// `bin/FFMPEG-LICENSE.txt`, `peaZa.png`, `zalux.ico`) từ thư mục giải nén sang thư mục cài đặt.
 ///
 /// Cho phép người dùng đang ở bản cũ (vd `v1.0.1`) tự cập nhật bằng `.zip` nhận luôn bộ giải mã
 /// video `bin/ffmpeg.exe` + `bin/ffprobe.exe` mà không cần cài lại `Setup.exe`.
@@ -960,7 +960,7 @@ fn sync_windows_bundle_dir(extract_dir: &Path, install_dir: &Path) -> Result<(),
             }
         }
     }
-    for asset in ["zalux.png", "zalux.ico"] {
+    for asset in ["peaZa.png", "zalux.ico"] {
         let src = extract_dir.join(asset);
         let dst = install_dir.join(asset);
         if src.is_file() && !dst.is_file() {
@@ -1232,7 +1232,7 @@ mod tests {
         fs::write(extract.join("bin/ffmpeg.exe"), b"fake-ffmpeg").unwrap();
         fs::write(extract.join("bin/ffprobe.exe"), b"fake-ffprobe").unwrap();
         fs::write(extract.join("bin/FFMPEG-LICENSE.txt"), b"GPL-3.0").unwrap();
-        fs::write(extract.join("zalux.png"), b"png-bytes").unwrap();
+        fs::write(extract.join("peaZa.png"), b"png-bytes").unwrap();
 
         sync_windows_bundle_dir(&extract, &install).unwrap();
 
@@ -1248,7 +1248,7 @@ mod tests {
             fs::read(install.join("bin/FFMPEG-LICENSE.txt")).unwrap(),
             b"GPL-3.0"
         );
-        assert_eq!(fs::read(install.join("zalux.png")).unwrap(), b"png-bytes");
+        assert_eq!(fs::read(install.join("peaZa.png")).unwrap(), b"png-bytes");
 
         let _ = fs::remove_dir_all(&base);
     }

@@ -385,7 +385,7 @@ fn main() {
     system::SystemManager::install(api::events_tx());
 
     let boot_win = system::startup_window_plan();
-    let app_icon = image::load_from_memory(include_bytes!("../assets/zalux.png"))
+    let app_icon = image::load_from_memory(include_bytes!("../assets/peaZa.png"))
         .ok()
         .map(|im| Arc::new(im.to_rgba8()));
 

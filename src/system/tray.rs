@@ -266,7 +266,7 @@ pub const TRAY_ICON_SIZE: usize = 32;
 pub const WINDOW_ICON_SIZE: usize = 64;
 
 pub fn base_icon_rgba(size: usize) -> Option<(Vec<u8>, usize)> {
-    let img = image::load_from_memory(include_bytes!("../../assets/zalux.png"))
+    let img = image::load_from_memory(include_bytes!("../../assets/peaZa.png"))
         .ok()?
         .to_rgba8();
     let resized = image::imageops::resize(
@@ -905,7 +905,7 @@ mod tests {
     #[test]
     fn base_icon_sizes_and_badge_bake() {
         for size in [TRAY_ICON_SIZE, WINDOW_ICON_SIZE, 128] {
-            let (rgba, s) = base_icon_rgba(size).expect("decode zalux.png");
+            let (rgba, s) = base_icon_rgba(size).expect("decode peaZa.png");
             assert_eq!(s, size);
             assert_eq!(rgba.len(), size * size * 4);
             assert!(rgba.chunks_exact(4).any(|p| p[3] > 0));
