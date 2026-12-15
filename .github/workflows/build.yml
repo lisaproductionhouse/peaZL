@@ -1,0 +1,44 @@
+name: Build peaZL Portable
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Setup build tools (CMake, NASM, Strawberry Perl)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) { choco install cmake --installargs 'ADD_CMAKE_TO_PATH=System' -y }
+          if (-not (Test-Path "C:\Program Files\NASM\nasm.exe")) { choco install nasm -y }
+          if (-not (Test-Path "C:\Strawberry\perl\bin\perl.exe")) { choco install strawberryperl -y }
+          "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "C:\Strawberry\perl\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build peaZL.exe
+        run: cargo build --release --bin peaZL
+
+      - name: Package Portable ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/peaZL | Out-Null
+          Copy-Item target/release/peaZL.exe dist/peaZL/peaZL.exe -Force
+          Compress-Archive -Path dist/peaZL/* -DestinationPath dist/peaZL-portable.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: peaZL-portable
+          path: dist/peaZL-portable.zip
