@@ -52,10 +52,6 @@ pub struct AppCore {
     pub events: EventTx,
     /// Trạng thái đồng bộ tin nhắn (transfer-sync-v2).
     pub sync: Arc<crate::sync::SyncManager>,
-    /// Cuộc gọi thoại/video (ZRTC + SRTP).
-    pub call: Arc<crate::call_engine::CallManager>,
-    /// Cuộc gọi nhóm (Zavi SFU).
-    pub group: Arc<crate::group_engine::GroupManager>,
 
     client: Arc<Mutex<Option<HttpClient>>>,
     poll_cancel: Arc<AtomicBool>,
@@ -135,8 +131,6 @@ impl AppCore {
             zpw_ws: Arc::new(Mutex::new(Vec::new())),
             events,
             sync: Arc::new(crate::sync::SyncManager::default()),
-            call: Arc::new(crate::call_engine::CallManager::default()),
-            group: Arc::new(crate::group_engine::GroupManager::default()),
             client: Arc::new(Mutex::new(None)),
             poll_cancel: Arc::new(AtomicBool::new(false)),
             qr_generation: Arc::new(AtomicU64::new(0)),

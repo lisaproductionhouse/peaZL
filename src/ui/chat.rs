@@ -1,7 +1,7 @@
 //! Khung hội thoại trung tâm (`ChatPaneView`) thuần GPUI:
 //! - Màn hình trống (logo Zalux + lời chào song ngữ) khi chưa chọn hội thoại.
 //! - Header hội thoại: avatar + tên + trạng thái (online / last seen / đang nhập / sĩ số nhóm),
-//!   nút Gọi thoại, Gọi video, Tìm trong hội thoại, Bật/tắt Panel Thông tin, Menu hội thoại (`⋮`).
+//!   nút Tìm trong hội thoại, Bật/tắt Panel Thông tin, Menu hội thoại (`⋮`).
 //! - Thanh tìm kiếm trong hội thoại (`chat_search_open`) với `gpui_component::input::Input`,
 //!   bộ đếm kết quả, nút Lên/Xuống, danh sách kết quả khớp nhảy tới tin gốc.
 //! - Thanh tin ghim (`PinnedBar`) có carousel Trước/Sau, danh sách mở rộng, Bỏ ghim & Ẩn thanh ghim.
@@ -27,8 +27,8 @@ use gpui_component::tooltip::Tooltip;
 
 use crate::api;
 use crate::app::{
-    AppEvent, AppStore, MsgPreviewModalState, SideCtxMenu, SideCtxTarget, call_actions,
-    chat_actions, media_actions, media_cache, social_actions,
+    AppEvent, AppStore, MsgPreviewModalState, SideCtxMenu, SideCtxTarget, chat_actions,
+    media_actions, media_cache, social_actions,
 };
 use crate::i18n::{Lang, t};
 use crate::ui::bubbles::active_upload;
@@ -1217,7 +1217,7 @@ impl ChatPaneView {
             );
 
         // Hàng nút thao tác bên phải thanh tiêu đề hội thoại:
-        // Tìm kiếm -> Gọi thoại (1-1) -> Gọi video -> Menu (`•••`) -> Thông tin (`i`)
+        // Tìm kiếm -> Menu (`•••`) -> Thông tin (`i`)
         let mut actions = div()
             .flex()
             .items_center()
@@ -1290,74 +1290,7 @@ impl ChatPaneView {
             },
         ));
 
-        // 2. Gọi thoại & Gọi video (OA disabled; Group chỉ hiện Gọi video nhóm như `main`)
-        if is_oa || is_cloud {
-            actions = actions
-                .child(
-                    div()
-                        .id("chat-hdr-call-audio-dis")
-                        .size(px(34.0))
-                        .rounded(px(10.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .opacity(0.32)
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(t(lang, "Không hỗ trợ gọi", "Calls unavailable"))
-                                .build(window, cx)
-                        })
-                        .child(icon(IconKind::Phone, 16.0, pal.muted)),
-                )
-                .child(
-                    div()
-                        .id("chat-hdr-call-video-dis")
-                        .size(px(34.0))
-                        .rounded(px(10.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .opacity(0.32)
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(t(lang, "Không hỗ trợ gọi video", "Video calls unavailable"))
-                                .build(window, cx)
-                        })
-                        .child(icon(IconKind::Video, 16.0, pal.muted)),
-                );
-        } else {
-            if !is_group {
-                let st_phone = self.store.clone();
-                actions = actions.child(header_action_btn(
-                    "chat-hdr-call-audio",
-                    t(lang, "Gọi thoại", "Voice call"),
-                    IconKind::Phone,
-                    16.0,
-                    false,
-                    pal,
-                    move |cx| {
-                        call_actions::start_call(st_phone.clone(), false, cx);
-                    },
-                ));
-            }
-
-            let st_video = self.store.clone();
-            actions = actions.child(header_action_btn(
-                "chat-hdr-call-video",
-                if is_group {
-                    t(lang, "Gọi video nhóm", "Group video call")
-                } else {
-                    t(lang, "Gọi video", "Video call")
-                },
-                IconKind::Video,
-                16.0,
-                false,
-                pal,
-                move |cx| {
-                    call_actions::start_call(st_video.clone(), true, cx);
-                },
-            ));
-        }
-
-        // 3. Menu hội thoại (`•••` ngang)
+        // 2. Menu hội thoại (`•••` ngang) — peaZL không hỗ trợ gọi thoại/video nên không có nút gọi
         let st_menu = self.store.clone();
         actions = actions.child(header_action_btn(
             "chat-hdr-menu",
@@ -1376,7 +1309,7 @@ impl ChatPaneView {
             },
         ));
 
-        // 4. Bật/tắt Panel Thông tin
+        // 3. Bật/tắt Panel Thông tin
         let st_info = self.store.clone();
         actions = actions.child(header_action_btn(
             "chat-hdr-info",

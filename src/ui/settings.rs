@@ -1,5 +1,5 @@
-//! Hộp thoại Thiết lập Zalux trên GPUI (5 tab:
-//! Chung · Riêng tư · Âm thanh · Phản hồi nhanh · Hệ thống) + modal Đồng bộ lịch sử.
+//! Hộp thoại Thiết lập Zalux trên GPUI (4 tab:
+//! Chung · Riêng tư · Âm thanh · Hệ thống) + modal Đồng bộ lịch sử.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -30,7 +30,6 @@ enum SettingsTab {
     General,
     Privacy,
     Sound,
-    QuickReply,
     System,
 }
 
@@ -39,20 +38,13 @@ impl SettingsTab {
         match idx {
             1 => Self::Privacy,
             2 => Self::Sound,
-            3 => Self::QuickReply,
-            4 => Self::System,
+            3 => Self::System,
             _ => Self::General,
         }
     }
 
-    fn all() -> [Self; 5] {
-        [
-            Self::General,
-            Self::Privacy,
-            Self::Sound,
-            Self::QuickReply,
-            Self::System,
-        ]
+    fn all() -> [Self; 4] {
+        [Self::General, Self::Privacy, Self::Sound, Self::System]
     }
 
     fn id(self) -> &'static str {
@@ -60,7 +52,6 @@ impl SettingsTab {
             Self::General => "set-tab-general",
             Self::Privacy => "set-tab-privacy",
             Self::Sound => "set-tab-sound",
-            Self::QuickReply => "set-tab-quickreply",
             Self::System => "set-tab-system",
         }
     }
@@ -70,7 +61,6 @@ impl SettingsTab {
             Self::General => t(lang, "Chung", "General"),
             Self::Privacy => t(lang, "Riêng tư", "Privacy"),
             Self::Sound => t(lang, "Âm thanh", "Sound"),
-            Self::QuickReply => t(lang, "Phản hồi", "Quick Reply"),
             Self::System => t(lang, "Hệ thống", "System"),
         }
     }
@@ -667,13 +657,9 @@ pub struct SettingsModalView {
     store: Entity<AppStore>,
     tab: SettingsTab,
     was_open: bool,
-    sound_sub: usize, // 0 = Nhạc chuông, 1 = Thông báo
     playing_file: Option<String>,
     playing_seq: u64,
     pin_input: Entity<InputState>,
-    qr_input: Entity<InputState>,
-    qr_edit_input: Entity<InputState>,
-    editing_qr_idx: Option<usize>,
     release_preview_open: bool,
     release_diff_only: bool,
     selected_release_tag: Option<String>,
@@ -709,20 +695,6 @@ impl SettingsModalView {
                 .placeholder(t(lang, "Nhập 4 chữ số (vd 1234)", "Enter 4 digits (e.g. 1234)"))
                 .masked(true)
         });
-        let qr_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t(
-                lang,
-                "Thêm câu phản hồi nhanh mới (tối đa 5 câu)…",
-                "Add a new quick reply (up to 5)…",
-            ))
-        });
-        let qr_edit_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t(
-                lang,
-                "Nhập nội dung phản hồi nhanh…",
-                "Enter quick reply message…",
-            ))
-        });
         let primary_hex_input = cx.new(|cx| InputState::new(window, cx).placeholder("#0b7cff"));
 
         let mut subs = Vec::new();
@@ -744,7 +716,6 @@ impl SettingsModalView {
                     let norm = format!("#{rgb:06x}");
                     apply_shell_patch(&store, json!({ "primary_color": norm }), None, cx);
                 }
-                this.editing_qr_idx = None;
                 this.release_preview_open = false;
                 this.font_dropdown_open = false;
                 this.sidebar_config_open = false;
@@ -762,24 +733,6 @@ impl SettingsModalView {
             },
         ));
         subs.push(cx.subscribe_in(
-            &qr_input,
-            window,
-            |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.add_quick_reply(window, cx);
-                }
-            },
-        ));
-        subs.push(cx.subscribe_in(
-            &qr_edit_input,
-            window,
-            |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.commit_edit_quick_reply(window, cx);
-                }
-            },
-        ));
-        subs.push(cx.subscribe_in(
             &primary_hex_input,
             window,
             |this, _, ev: &InputEvent, window, cx| {
@@ -793,13 +746,9 @@ impl SettingsModalView {
             store,
             tab: SettingsTab::General,
             was_open: false,
-            sound_sub: 0,
             playing_file: None,
             playing_seq: 0,
             pin_input,
-            qr_input,
-            qr_edit_input,
-            editing_qr_idx: None,
             release_preview_open: false,
             release_diff_only: true,
             selected_release_tag: None,
@@ -983,7 +932,6 @@ impl SettingsModalView {
     fn close(&mut self, cx: &mut Context<Self>) {
         sound::stop_preview();
         self.playing_file = None;
-        self.editing_qr_idx = None;
         self.release_preview_open = false;
         self.font_dropdown_open = false;
         self.sidebar_config_open = false;
@@ -1007,9 +955,6 @@ impl SettingsModalView {
         if tab != SettingsTab::Sound && self.playing_file.is_some() {
             sound::stop_preview();
             self.playing_file = None;
-        }
-        if tab != SettingsTab::QuickReply {
-            self.editing_qr_idx = None;
         }
         self.font_dropdown_open = false;
         self.sidebar_config_open = false;
@@ -1084,58 +1029,6 @@ impl SettingsModalView {
         self.pin_input.update(cx, |inp, cx| {
             inp.set_value("", window, cx);
         });
-    }
-
-    fn add_quick_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.qr_input.read(cx).value().trim().to_string();
-        if text.is_empty() {
-            return;
-        }
-        let mut next = self.store.read(cx).shell_settings.quick_replies.clone();
-        if next.len() >= 5 {
-            return;
-        }
-        next.push(text);
-        apply_shell_patch(&self.store, json!({ "quick_replies": next }), Some(window), cx);
-        self.qr_input.update(cx, |inp, cx| {
-            inp.set_value("", window, cx);
-        });
-    }
-
-    fn start_edit_quick_reply(
-        &mut self,
-        idx: usize,
-        current: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.editing_qr_idx = Some(idx);
-        self.qr_edit_input.update(cx, |inp, cx| {
-            inp.set_value(current, window, cx);
-        });
-        cx.notify();
-    }
-
-    fn commit_edit_quick_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(idx) = self.editing_qr_idx.take() else {
-            return;
-        };
-        let cleaned = self.qr_edit_input.read(cx).value().trim().to_string();
-        if cleaned.is_empty() {
-            cx.notify();
-            return;
-        }
-        let mut next = self.store.read(cx).shell_settings.quick_replies.clone();
-        if idx < next.len() {
-            next[idx] = cleaned;
-            apply_shell_patch(&self.store, json!({ "quick_replies": next }), Some(window), cx);
-        }
-        cx.notify();
-    }
-
-    fn cancel_edit_quick_reply(&mut self, cx: &mut Context<Self>) {
-        self.editing_qr_idx = None;
-        cx.notify();
     }
 
     fn commit_primary_hex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3600,14 +3493,6 @@ impl SettingsModalView {
     ) -> AnyElement {
         let dir = sound::sounds_dir();
         let entries = sound::list_dir_names(&dir);
-        let mut ringtones = sound::list_by_prefix(&entries, "ringtone-");
-        ringtones.insert(
-            0,
-            sound::SoundItem {
-                file: String::new(),
-                name: t(lang, "Mặc định (Marimba)", "Default (Marimba)").into(),
-            },
-        );
         let mut notis: Vec<sound::SoundItem> = sound::list_by_prefix(&entries, "noti-")
             .into_iter()
             .filter(|i| i.file != sound::PLACEHOLDER_FILE)
@@ -3618,42 +3503,16 @@ impl SettingsModalView {
                 name: t(lang, "Mặc định (Ding)", "Default (Ding)").into(),
             });
         }
-        let ring_count = ringtones.len();
-        let noti_count = notis.len();
-        let sub = self.sound_sub;
-        let list = if sub == 0 { ringtones } else { notis };
-        let current_file = if sub == 0 {
-            cfg.ringtone.clone()
-        } else {
-            cfg.noti_sound.clone()
-        };
-
-        let on_sub0 = cx.listener(|this, _, _, cx| {
-            sound::stop_preview();
-            this.playing_file = None;
-            this.sound_sub = 0;
-            cx.notify();
-        });
-        let on_sub1 = cx.listener(|this, _, _, cx| {
-            sound::stop_preview();
-            this.playing_file = None;
-            this.sound_sub = 1;
-            cx.notify();
-        });
+        let current_file = cfg.noti_sound.clone();
 
         let mut list_col = div().w_full().flex().flex_col().gap(px(6.0));
-        for (idx, item) in list.into_iter().enumerate() {
+        for (idx, item) in notis.into_iter().enumerate() {
             let is_selected = current_file == item.file;
-            let preview_file = if item.file.is_empty() {
-                "ringtone-marimba.mp3".to_string()
-            } else {
-                item.file.clone()
-            };
-            let preview_key = format!("{sub}:{preview_file}");
+            let preview_file = item.file.clone();
+            let preview_key = preview_file.clone();
             let is_playing = self.playing_file.as_deref() == Some(preview_key.as_str());
             let path = dir.join(&preview_file);
             let file_val = item.file.clone();
-            let key_name = if sub == 0 { "ringtone" } else { "noti_sound" };
             let st_pick = self.store.clone();
 
             let on_play = cx.listener(move |this, _, _, cx| {
@@ -3691,7 +3550,7 @@ impl SettingsModalView {
             } else {
                 div()
                     .id(ElementId::Name(SharedString::from(format!(
-                        "set-snd-pick-{sub}-{idx}"
+                        "set-snd-pick-{idx}"
                     ))))
                     .px(px(12.0))
                     .py(px(4.0))
@@ -3708,7 +3567,7 @@ impl SettingsModalView {
                         cx.stop_propagation();
                         apply_shell_patch(
                             &st_pick,
-                            json!({ key_name: &file_val }),
+                            json!({ "noti_sound": &file_val }),
                             Some(window),
                             cx,
                         );
@@ -3731,7 +3590,7 @@ impl SettingsModalView {
                 .child(
                     div()
                         .id(ElementId::Name(SharedString::from(format!(
-                            "set-snd-play-{sub}-{idx}"
+                            "set-snd-play-{idx}"
                         ))))
                         .size(px(28.0))
                         .rounded_full()
@@ -3808,13 +3667,13 @@ impl SettingsModalView {
                 IconKind::Volume,
                 t(
                     lang,
-                    "Bật âm báo tin nhắn & nhạc chuông cuộc gọi",
-                    "Enable message alerts & call ringtones",
+                    "Bật âm báo tin nhắn",
+                    "Enable message alerts",
                 ),
                 t(
                     lang,
-                    "Phát âm thanh khi có tin nhắn mới hoặc cuộc gọi đến",
-                    "Play audio for incoming messages and calls",
+                    "Phát âm thanh khi có tin nhắn mới",
+                    "Play audio for incoming messages",
                 ),
                 cfg.sound,
                 false,
@@ -3823,439 +3682,12 @@ impl SettingsModalView {
                     apply_shell_patch(&st_sound_master, json!({ "sound": v }), Some(window), cx);
                 },
             ))
-            // 2 sub-tabs: Nhạc chuông / Thông báo
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .id("set-snd-sub-ring")
-                            .flex_1()
-                            .px(px(10.0))
-                            .py(px(8.0))
-                            .rounded(px(10.0))
-                            .bg(if sub == 0 { pal.accent_soft } else { pal.surface })
-                            .border_1()
-                            .border_color(if sub == 0 {
-                                hexa(pal.accent_rgb, 0.45)
-                            } else {
-                                pal.border
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(6.0))
-                            .cursor_pointer()
-                            .hover(move |s| {
-                                if sub == 0 {
-                                    s
-                                } else {
-                                    s.bg(pal.surface2)
-                                }
-                            })
-                            .on_click(on_sub0)
-                            .child(icon(
-                                IconKind::Phone,
-                                14.0,
-                                if sub == 0 { pal.accent_fg } else { pal.muted },
-                            ))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(if sub == 0 { pal.accent_fg } else { pal.text2 })
-                                    .child(t(lang, "Nhạc chuông", "Ringtones")),
-                            )
-                            .child(pill_badge(
-                                ring_count.to_string(),
-                                if sub == 0 {
-                                    hexa(pal.accent_rgb, 0.22)
-                                } else {
-                                    pal.surface3
-                                },
-                                if sub == 0 { pal.accent_fg } else { pal.muted },
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id("set-snd-sub-noti")
-                            .flex_1()
-                            .px(px(10.0))
-                            .py(px(8.0))
-                            .rounded(px(10.0))
-                            .bg(if sub == 1 { pal.accent_soft } else { pal.surface })
-                            .border_1()
-                            .border_color(if sub == 1 {
-                                hexa(pal.accent_rgb, 0.45)
-                            } else {
-                                pal.border
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(6.0))
-                            .cursor_pointer()
-                            .hover(move |s| {
-                                if sub == 1 {
-                                    s
-                                } else {
-                                    s.bg(pal.surface2)
-                                }
-                            })
-                            .on_click(on_sub1)
-                            .child(icon(
-                                IconKind::Bell,
-                                14.0,
-                                if sub == 1 { pal.accent_fg } else { pal.muted },
-                            ))
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(if sub == 1 { pal.accent_fg } else { pal.text2 })
-                                    .child(t(lang, "Thông báo", "Notifications")),
-                            )
-                            .child(pill_badge(
-                                noti_count.to_string(),
-                                if sub == 1 {
-                                    hexa(pal.accent_rgb, 0.22)
-                                } else {
-                                    pal.surface3
-                                },
-                                if sub == 1 { pal.accent_fg } else { pal.muted },
-                            )),
-                    ),
-            )
             .child(list_col)
             .into_any_element()
     }
 
     // -----------------------------------------------------------------------
-    // Tab 4: Phản hồi nhanh (Quick reply)
-    // -----------------------------------------------------------------------
-
-    fn render_quick_reply_tab(
-        &self,
-        lang: Lang,
-        cfg: &window_state::ShellSettings,
-        pal: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let replies = cfg.quick_replies.clone();
-        let count = replies.len();
-        let head_label = if lang.is_en() {
-            format!("Quick reply templates ({count}/5) — click to edit")
-        } else {
-            format!("Câu trả lời mẫu ({count}/5) — nhấn để sửa")
-        };
-
-        let st_toggle = self.store.clone();
-        let st_reset = self.store.clone();
-        let on_add = cx.listener(|this, _, window, cx| {
-            this.add_quick_reply(window, cx);
-        });
-
-        let mut list_col = div().w_full().flex().flex_col().gap(px(7.0));
-        if replies.is_empty() {
-            list_col = list_col.child(
-                div()
-                    .w_full()
-                    .p(px(12.0))
-                    .rounded(px(11.0))
-                    .bg(pal.surface)
-                    .border_1()
-                    .border_color(pal.border)
-                    .text_size(px(12.0))
-                    .text_color(pal.muted)
-                    .child(t(
-                        lang,
-                        "Chưa có câu trả lời mẫu — thêm bên dưới hoặc bấm Khôi phục mẫu.",
-                        "No quick replies yet — add one below or click Reset defaults.",
-                    )),
-            );
-        } else {
-            for (idx, item) in replies.iter().enumerate() {
-                let is_editing = self.editing_qr_idx == Some(idx);
-                let st_del = self.store.clone();
-
-                let num_badge = div()
-                    .size(px(22.0))
-                    .rounded(px(7.0))
-                    .bg(pal.surface3)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .flex_shrink_0()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(pal.muted)
-                    .child(format!("{}", idx + 1));
-
-                if is_editing {
-                    let on_save = cx.listener(|this, _, window, cx| {
-                        this.commit_edit_quick_reply(window, cx);
-                    });
-                    let on_cancel = cx.listener(|this, _, _, cx| {
-                        this.cancel_edit_quick_reply(cx);
-                    });
-                    list_col = list_col.child(
-                        div()
-                            .w_full()
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .rounded(px(11.0))
-                            .bg(pal.accent_soft)
-                            .border_1()
-                            .border_color(hexa(pal.accent_rgb, 0.55))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(num_badge)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&self.qr_edit_input).small().w_full()),
-                            )
-                            .child(
-                                div()
-                                    .id(ElementId::Name(SharedString::from(format!(
-                                        "set-qr-save-{idx}"
-                                    ))))
-                                    .size(px(28.0))
-                                    .rounded(px(7.0))
-                                    .bg(pal.accent)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(pal.accent2))
-                                    .on_click(on_save)
-                                    .child(icon(IconKind::Check, 14.0, pal.accent_ink)),
-                            )
-                            .child(
-                                div()
-                                    .id(ElementId::Name(SharedString::from(format!(
-                                        "set-qr-cancel-{idx}"
-                                    ))))
-                                    .size(px(28.0))
-                                    .rounded(px(7.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(pal.surface3))
-                                    .on_click(on_cancel)
-                                    .child(icon(IconKind::Close, 14.0, pal.muted)),
-                            ),
-                    );
-                } else {
-                    let cur_for_edit = item.clone();
-                    let cur_for_btn = item.clone();
-                    let on_start_edit_text = cx.listener(move |this, _, window, cx| {
-                        this.start_edit_quick_reply(idx, cur_for_edit.clone(), window, cx);
-                    });
-                    let on_start_edit_btn = cx.listener(move |this, _, window, cx| {
-                        this.start_edit_quick_reply(idx, cur_for_btn.clone(), window, cx);
-                    });
-                    let on_del = cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        if this.editing_qr_idx == Some(idx) {
-                            this.editing_qr_idx = None;
-                        }
-                        let mut next = st_del.read(cx).shell_settings.quick_replies.clone();
-                        if idx < next.len() {
-                            next.remove(idx);
-                            apply_shell_patch(
-                                &st_del,
-                                json!({ "quick_replies": next }),
-                                Some(window),
-                                cx,
-                            );
-                        }
-                    });
-
-                    list_col = list_col.child(
-                        div()
-                            .w_full()
-                            .px(px(10.0))
-                            .py(px(7.0))
-                            .rounded(px(11.0))
-                            .bg(pal.surface)
-                            .border_1()
-                            .border_color(pal.border)
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(num_badge)
-                            .child(
-                                div()
-                                    .id(ElementId::Name(SharedString::from(format!(
-                                        "set-qr-text-{idx}"
-                                    ))))
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .px(px(6.0))
-                                    .py(px(4.0))
-                                    .rounded(px(7.0))
-                                    .text_size(px(12.5))
-                                    .text_color(pal.text)
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(pal.surface2))
-                                    .on_click(on_start_edit_text)
-                                    .child(item.clone()),
-                            )
-                            .child(
-                                div()
-                                    .id(ElementId::Name(SharedString::from(format!(
-                                        "set-qr-edit-{idx}"
-                                    ))))
-                                    .size(px(28.0))
-                                    .rounded(px(7.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(pal.accent_soft))
-                                    .on_click(on_start_edit_btn)
-                                    .child(icon(IconKind::Edit, 13.5, pal.accent_fg)),
-                            )
-                            .child(
-                                div()
-                                    .id(ElementId::Name(SharedString::from(format!(
-                                        "set-qr-del-{idx}"
-                                    ))))
-                                    .size(px(28.0))
-                                    .rounded(px(7.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(hexa(0xf05d67, 0.18)))
-                                    .on_click(on_del)
-                                    .child(icon(IconKind::Trash, 14.0, pal.danger)),
-                            ),
-                    );
-                }
-            }
-        }
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(toggle_row(
-                "set-qr-enabled",
-                IconKind::Sparkles,
-                t(
-                    lang,
-                    "Phản hồi nhanh khi từ chối cuộc gọi",
-                    "Quick reply when declining calls",
-                ),
-                t(
-                    lang,
-                    "Rê chuột vào nút Từ chối cuộc gọi đến (1-1) để chọn và gửi ngay",
-                    "Hover over the Decline button on incoming 1-on-1 calls to send a quick reply",
-                ),
-                cfg.quick_reply_enabled,
-                false,
-                pal,
-                move |v, window, cx| {
-                    apply_shell_patch(
-                        &st_toggle,
-                        json!({ "quick_reply_enabled": v }),
-                        Some(window),
-                        cx,
-                    );
-                },
-            ))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.text2)
-                            .child(head_label),
-                    )
-                    .child(
-                        div()
-                            .id("set-qr-reset")
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .rounded(px(7.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.accent_fg)
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(pal.accent_soft))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.editing_qr_idx = None;
-                                apply_shell_patch(
-                                    &st_reset,
-                                    json!({ "quick_replies": window_state::default_quick_replies() }),
-                                    Some(window),
-                                    cx,
-                                );
-                            }))
-                            .child(icon(IconKind::RotateCw, 12.5, pal.accent_fg))
-                            .child(t(lang, "Khôi phục mẫu", "Reset defaults")),
-                    ),
-            )
-            .child(list_col)
-            .child(
-                div()
-                    .w_full()
-                    .pt(px(8.0))
-                    .border_t_1()
-                    .border_color(pal.border)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div().flex_1().child(
-                            Input::new(&self.qr_input)
-                                .small()
-                                .disabled(count >= 5)
-                                .w_full(),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .id("set-qr-add")
-                            .px(px(13.0))
-                            .py(px(6.0))
-                            .rounded(px(8.0))
-                            .bg(pal.accent)
-                            .text_color(pal.accent_ink)
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .when(count >= 5, |d| d.opacity(0.45))
-                            .when(count < 5, |d| {
-                                d.cursor_pointer()
-                                    .hover(move |s| s.bg(pal.accent2))
-                                    .on_click(on_add)
-                            })
-                            .child(t(lang, "Thêm", "Add")),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    // -----------------------------------------------------------------------
-    // Tab 5: Hệ thống (System)
+    // Tab 4: Hệ thống (System)
     // -----------------------------------------------------------------------
 
     fn render_system_tab(
@@ -5512,28 +4944,6 @@ impl Render for SettingsModalView {
                     cx,
                 );
             });
-            self.qr_input.update(cx, |inp, cx| {
-                inp.set_placeholder(
-                    t(
-                        lang,
-                        "Thêm câu phản hồi nhanh mới (tối đa 5 câu)…",
-                        "Add a new quick reply (up to 5)…",
-                    ),
-                    window,
-                    cx,
-                );
-            });
-            self.qr_edit_input.update(cx, |inp, cx| {
-                inp.set_placeholder(
-                    t(
-                        lang,
-                        "Nhập nội dung phản hồi nhanh…",
-                        "Enter quick reply message…",
-                    ),
-                    window,
-                    cx,
-                );
-            });
         }
 
         let pal = palette(&cfg.theme);
@@ -5708,7 +5118,6 @@ impl Render for SettingsModalView {
                 self.render_privacy_tab(lang, &cfg, hidden_pin_count, pal, cx)
             }
             SettingsTab::Sound => self.render_sound_tab(lang, &cfg, pal, cx),
-            SettingsTab::QuickReply => self.render_quick_reply_tab(lang, &cfg, pal, cx),
             SettingsTab::System => self.render_system_tab(lang, &cfg, &update_state, pal, cx),
         };
 

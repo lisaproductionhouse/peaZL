@@ -1,6 +1,6 @@
 //! Toàn bộ bong bóng tin nhắn thuần GPUI (`render_message_row`) cùng các hàm phân tích thuần
 //! (`quote_of`, `poll_of`, `sticker_url_hint`, `parse_bank_syntax`, `parse_lat_lon`,
-//! `recalled_orig_text`, `reminder_of`, `decor_class_of`, `voice_duration`, `sender_avatar_src`).
+//! `recalled_orig_text`, `reminder_of`, `decor_class_of`, `sender_avatar_src`).
 
 use std::collections::{HashMap, HashSet};
 use std::collections::hash_map::DefaultHasher;
@@ -20,11 +20,10 @@ use serde_json::Value;
 
 use crate::api;
 use crate::app::{
-    AppStore, LightboxItem, MsgPreviewModalState, ReminderDetailState, call_actions, chat_actions,
+    AppStore, LightboxItem, MsgPreviewModalState, ReminderDetailState, chat_actions,
     media_actions, social_actions, spawn_bg,
 };
 use crate::i18n::{Lang, t, tr};
-use crate::system;
 use crate::ui::common::{
     MentionSegment, TextLinkPart, fmt_day_sep, fmt_size, fmt_time, initials, is_placeholder_text,
     render_async_img, render_avatar, render_inline_preview_text, render_sticker_img_interactive,
@@ -392,62 +391,6 @@ pub fn quote_of(m: &api::Message) -> Option<QuoteInfo> {
     }
     let v = serde_json::from_str::<Value>(&m.raw).ok()?;
     parse_quote(&v)
-}
-
-fn as_i64(v: &Value, keys: &[&str]) -> i64 {
-    for k in keys {
-        if let Some(x) = v.get(*k) {
-            let n = match x {
-                Value::Number(n) => n.as_i64().unwrap_or(0),
-                Value::String(s) => s.trim().parse::<i64>().unwrap_or(0),
-                _ => 0,
-            };
-            if n > 0 {
-                return n;
-            }
-        }
-    }
-    0
-}
-
-/// Thời lượng voice (giây): `params.duration` là milliseconds; trường ngoài cùng giữ tương thích giây/ms.
-pub fn voice_duration(m: &api::Message) -> i64 {
-    voice_duration_ms(m).saturating_add(999) / 1000
-}
-
-fn voice_duration_ms(m: &api::Message) -> i64 {
-    let t = m.raw.trim_start();
-    if t.starts_with('{') {
-        if let Ok(v) = serde_json::from_str::<Value>(&m.raw) {
-            let params = match v.get("params") {
-                Some(Value::String(s)) => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
-                Some(p @ Value::Object(_)) => p.clone(),
-                _ => Value::Null,
-            };
-            let millis = as_i64(&params, &["duration", "length", "msgTime", "voiceDuration"]);
-            if millis > 0 {
-                return if millis > 600 {
-                    millis
-                } else {
-                    millis.saturating_mul(1000)
-                };
-            }
-            let top = as_i64(&v, &["duration", "length", "msgTime", "voiceDuration"]);
-            if top > 0 {
-                return if top > 600 {
-                    top
-                } else {
-                    top.saturating_mul(1000)
-                };
-            }
-        }
-    }
-    let att_sz = m.attachment.as_ref().map(|a| a.size).unwrap_or(0);
-    if att_sz > 600 {
-        att_sz
-    } else {
-        att_sz.max(0).saturating_mul(1000)
-    }
 }
 
 pub fn mmss(secs: i64) -> String {
@@ -2915,7 +2858,7 @@ fn render_bubble_body(
                 return render_file_bubble(store, idx, msg, att, inner_text_max_w, pal, lang, cx);
             }
             "voice" => {
-                return render_voice_bubble(store, idx, msg, att, pal, lang, cx);
+                return render_voice_bubble(pal, lang, font_px);
             }
             "location" => {
                 let (sav, sname, _) = sender_avatar_for_msg(
@@ -2980,7 +2923,7 @@ fn render_bubble_body(
                 return render_zinstant_bank_bubble(store, att, pal, lang, cx);
             }
             "call" => {
-                return render_call_bubble(store, msg, att, is_group, pal, lang);
+                return render_call_bubble(msg, att, is_group, pal, lang);
             }
             _ => {}
         }
@@ -4248,339 +4191,15 @@ fn render_file_bubble(
 }
 
 // ---------------------------------------------------------------------------
-// Voice Bubble (waveform + duration + phát âm thanh native)
+// Voice Bubble (chỉ hiện nhãn — peaZL không phát tin thoại)
 // ---------------------------------------------------------------------------
 
-const VOICE_WAVE_BARS: usize = 18;
-
-fn voice_bar_fill(elapsed: Duration, total: Duration, index: usize) -> f32 {
-    if total.is_zero() {
-        return 0.0;
-    }
-    let progress = (elapsed.as_secs_f32() / total.as_secs_f32()).clamp(0.0, 1.0);
-    (progress * VOICE_WAVE_BARS as f32 - index as f32).clamp(0.0, 1.0)
-}
-
-fn voice_waveform_heights(msg: &api::Message) -> [f32; VOICE_WAVE_BARS] {
-    let samples = serde_json::from_str::<Value>(&msg.raw)
-        .ok()
-        .and_then(|content| {
-            let params = match content.get("params")? {
-                Value::String(s) => serde_json::from_str::<Value>(s).ok()?,
-                v @ Value::Object(_) => v.clone(),
-                _ => return None,
-            };
-            let samples: Vec<f32> = params
-                .get("waveformSamples")?
-                .as_array()?
-                .iter()
-                .take(512)
-                .map(|v| {
-                    v.as_f64()
-                        .filter(|n| n.is_finite() && *n <= f32::MAX as f64)
-                        .unwrap_or(0.0)
-                        .max(0.0) as f32
-                })
-                .collect();
-            (!samples.is_empty()).then_some(samples)
-        });
-    if let Some(samples) = samples {
-        let peak = samples.iter().copied().fold(0.0, f32::max);
-        if peak == 0.0 {
-            return [6.0; VOICE_WAVE_BARS];
-        }
-        return std::array::from_fn(|i| {
-            let start = i * samples.len() / VOICE_WAVE_BARS;
-            let end = ((i + 1) * samples.len())
-                .div_ceil(VOICE_WAVE_BARS)
-                .min(samples.len());
-            let level = samples[start..end].iter().copied().fold(0.0, f32::max);
-            6.0 + 16.0 * (level / peak)
-        });
-    }
-    let seed = hash_u64(&format!("{}-{}", msg.id, msg.ts));
-    std::array::from_fn(|i| 6.0 + ((seed.wrapping_mul(31).wrapping_add(i as u64 * 17)) % 16) as f32)
-}
-
-fn render_voice_bubble(
-    store: &Entity<AppStore>,
-    idx: usize,
-    msg: &api::Message,
-    att: &api::Attachment,
-    pal: Palette,
-    lang: Lang,
-    cx: &mut App,
-) -> AnyElement {
-    let url = if !att.href.trim().is_empty() {
-        att.href.trim().to_string()
-    } else {
-        att.url.trim().to_string()
-    };
-    let dur = voice_duration(msg);
-    let is_playing =
-        !url.is_empty() && store.read(cx).playing_voice_url.as_deref() == Some(url.as_str());
-    let elapsed = if is_playing {
-        store
-            .read(cx)
-            .playing_voice_started_at
-            .map(|started| started.elapsed())
-            .unwrap_or_default()
-    } else {
-        Duration::ZERO
-    };
-    let total = Duration::from_millis(voice_duration_ms(msg).max(0) as u64);
-    let dur_label = if dur > 0 && is_playing {
-        format!(
-            "{} / {}",
-            mmss((elapsed.as_secs() as i64).min(dur)),
-            mmss(dur)
-        )
-    } else if dur > 0 {
-        mmss(dur)
-    } else if is_playing {
-        mmss(elapsed.as_secs() as i64)
-    } else {
-        t(lang, "Thoại", "Voice").to_string()
-    };
-
-    let st = store.clone();
-    let play_url = url.clone();
-    let msg_id = msg.id.clone();
-
-    let mut wave = div().flex().items_center().gap(px(2.5)).h(px(24.0));
-    for (i, height) in voice_waveform_heights(msg).into_iter().enumerate() {
-        let fill = voice_bar_fill(elapsed, total, i);
-        wave = wave.child(
-            div()
-                .relative()
-                .overflow_hidden()
-                .w(px(3.0))
-                .h(px(height))
-                .rounded_full()
-                .bg(pal.faint)
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .h_full()
-                        .w(px(3.0 * fill))
-                        .bg(pal.accent2),
-                ),
-        );
-    }
-
+fn render_voice_bubble(pal: Palette, lang: Lang, font_px: f32) -> AnyElement {
     div()
-        .id(ElementId::Name(SharedString::from(format!("voice-{idx}"))))
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .min_w(px(200.0))
         .py(px(2.0))
-        .child(
-            div()
-                .id(ElementId::Name(SharedString::from(format!(
-                    "voice-btn-{idx}"
-                ))))
-                .size(px(34.0))
-                .rounded_full()
-                .bg(pal.accent)
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .cursor_pointer()
-                .hover(move |s| s.bg(pal.accent2))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    if play_url.is_empty() {
-                        st.update(cx, |s, cx| {
-                            s.show_toast(
-                                t(
-                                    lang,
-                                    "Không tìm thấy tệp âm thanh",
-                                    "Voice audio URL unavailable",
-                                ),
-                                true,
-                                cx,
-                            );
-                        });
-                        return;
-                    }
-                    let currently_playing =
-                        st.read(cx).playing_voice_url.as_deref() == Some(play_url.as_str());
-                    if currently_playing {
-                        system::sound::stop_preview();
-                        st.update(cx, |s, cx| {
-                            s.playing_voice_url = None;
-                            s.playing_voice_started_at = None;
-                            cx.notify();
-                        });
-                    } else {
-                        system::sound::stop_preview();
-                        let u_target = play_url.clone();
-                        let request = st.update(cx, |s, cx| {
-                            s.playing_voice_request = s.playing_voice_request.wrapping_add(1);
-                            s.playing_voice_url = Some(u_target.clone());
-                            s.playing_voice_started_at = None;
-                            cx.notify();
-                            s.playing_voice_request
-                        });
-                        let st_bg = st.clone();
-                        let session_gen = st.read(cx).session_gen;
-                        let u_dl = play_url.clone();
-                        let u_timer = play_url.clone();
-                        // Để kho media giữ đuôi từ URL; VoiceSource::prepare sẽ nhận diện định dạng theo magic bytes.
-                        let hint =
-                            format!("voice-{}", if msg_id.is_empty() { "clip" } else { &msg_id });
-                        cx.spawn(async move |cx: &mut AsyncApp| {
-                            let res = spawn_bg(async move {
-                                let source = system::voice::VoiceSource::parse(&u_dl)?;
-                                let path = api::save_media(&source.download_url, &hint).await?;
-                                source.prepare(std::path::Path::new(&path))
-                            })
-                            .await;
-                            match res {
-                                Ok(Ok(clip)) => {
-                                    let still_active = st_bg.read_with(cx, |s, _| {
-                                        s.session_gen == session_gen
-                                            && s.playing_voice_request == request
-                                            && s.playing_voice_url.as_deref()
-                                                == Some(u_timer.as_str())
-                                    });
-                                    if !still_active {
-                                        return;
-                                    }
-                                    let clip_path = clip.path().to_path_buf();
-                                    let play_res = spawn_bg(async move {
-                                        tokio::task::spawn_blocking(move || {
-                                            system::sound::play_preview_checked(&clip_path)
-                                        })
-                                        .await
-                                        .unwrap_or_else(|e| Err(e.to_string()))
-                                    })
-                                    .await
-                                    .unwrap_or_else(|e| Err(e.to_string()));
-                                    let playback_gen = match play_res {
-                                        Ok(gen) => gen,
-                                        Err(err) => {
-                                            st_bg.update(cx, |s, cx| {
-                                                if s.session_gen != session_gen
-                                                    || s.playing_voice_request != request
-                                                    || s.playing_voice_url.as_deref()
-                                                        != Some(u_timer.as_str())
-                                                {
-                                                    return;
-                                                }
-                                                s.playing_voice_url = None;
-                                                s.playing_voice_started_at = None;
-                                                s.show_toast(err, true, cx);
-                                            });
-                                            return;
-                                        }
-                                    };
-                                    let still_active = st_bg.read_with(cx, |s, _| {
-                                        s.session_gen == session_gen
-                                            && s.playing_voice_request == request
-                                            && s.playing_voice_url.as_deref()
-                                                == Some(u_timer.as_str())
-                                    });
-                                    if !still_active {
-                                        if system::sound::preview_generation() == playback_gen {
-                                            system::sound::stop_preview();
-                                        }
-                                        return;
-                                    }
-                                    let started = std::time::Instant::now();
-                                    st_bg.update(cx, |s, cx| {
-                                        s.playing_voice_started_at = Some(started);
-                                        cx.notify();
-                                    });
-                                    loop {
-                                        cx.background_executor()
-                                            .timer(Duration::from_millis(50))
-                                            .await;
-                                        let still_active = st_bg.read_with(cx, |s, _| {
-                                            s.session_gen == session_gen
-                                                && s.playing_voice_request == request
-                                                && s.playing_voice_url.as_deref()
-                                                    == Some(u_timer.as_str())
-                                        });
-                                        if !still_active {
-                                            if system::sound::preview_generation() == playback_gen {
-                                                system::sound::stop_preview();
-                                            }
-                                            break;
-                                        }
-                                        let running = system::sound::preview_generation()
-                                            == playback_gen
-                                            && system::sound::preview_is_playing();
-                                        st_bg.update(cx, |s, cx| {
-                                            if !running {
-                                                s.playing_voice_url = None;
-                                                s.playing_voice_started_at = None;
-                                            }
-                                            cx.notify();
-                                        });
-                                        if !running {
-                                            break;
-                                        }
-                                    }
-                                    drop(clip);
-                                }
-                                Ok(Err(e)) => {
-                                    st_bg.update(cx, |s, cx| {
-                                        if s.session_gen != session_gen
-                                            || s.playing_voice_request != request
-                                            || s.playing_voice_url.as_deref()
-                                                != Some(u_timer.as_str())
-                                        {
-                                            return;
-                                        }
-                                        s.playing_voice_url = None;
-                                        s.playing_voice_started_at = None;
-                                        s.show_toast(e, true, cx);
-                                    });
-                                }
-                                Err(e) => {
-                                    st_bg.update(cx, |s, cx| {
-                                        if s.session_gen != session_gen
-                                            || s.playing_voice_request != request
-                                            || s.playing_voice_url.as_deref()
-                                                != Some(u_timer.as_str())
-                                        {
-                                            return;
-                                        }
-                                        s.playing_voice_url = None;
-                                        s.playing_voice_started_at = None;
-                                        s.show_toast(e.to_string(), true, cx);
-                                    });
-                                }
-                            }
-                        })
-                        .detach();
-                    }
-                })
-                .child(icon(
-                    if is_playing {
-                        IconKind::Pause
-                    } else {
-                        IconKind::Play
-                    },
-                    15.0,
-                    pal.accent_ink,
-                )),
-        )
-        .child(wave)
-        .child(
-            div()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .min_w(px(72.0))
-                .text_color(pal.text2)
-                .child(dur_label),
-        )
+        .text_size(px(font_px))
+        .text_color(pal.text2)
+        .child(t(lang, "[Tin nhắn thoại]", "[Voice message]"))
         .into_any_element()
 }
 
@@ -5337,11 +4956,10 @@ fn render_bank_card(
 }
 
 // ---------------------------------------------------------------------------
-// Call Bubble (1-1 & Nhóm — hiển thị tên người gọi nhóm, sửa #0013)
+// Call Bubble (1-1 & Nhóm — chỉ hiển thị nhật ký cuộc gọi; peaZL không hỗ trợ gọi nên không có nút gọi lại)
 // ---------------------------------------------------------------------------
 
 fn render_call_bubble(
-    store: &Entity<AppStore>,
     msg: &api::Message,
     att: &api::Attachment,
     is_group: bool,
@@ -5399,8 +5017,6 @@ fn render_call_bubble(
         IconKind::Phone
     };
     let tone = if miss { pal.danger } else { pal.accent_fg };
-    let st = store.clone();
-    let seed = hash_u64(&format!("{}-{}", msg.id, msg.ts));
 
     let sub_label = if is_group {
         if is_video {
@@ -5449,40 +5065,6 @@ fn render_call_bubble(
                             .text_color(pal.muted)
                             .child(format!("· {dur}")),
                     )
-                }),
-        )
-        .child(
-            div()
-                .id(ElementId::Name(SharedString::from(format!("call-ag-{seed:x}"))))
-                .mt(px(2.0))
-                .py(px(6.0))
-                .rounded(px(8.0))
-                .bg(pal.surface2)
-                .border_1()
-                .border_color(pal.border_strong)
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(6.0))
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(pal.accent_fg)
-                .cursor_pointer()
-                .hover(move |s| s.bg(pal.accent_soft))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    call_actions::start_call(st.clone(), is_video, cx);
-                })
-                .child(icon(
-                    if is_video { IconKind::Video } else { IconKind::Phone },
-                    13.5,
-                    pal.accent_fg,
-                ))
-                .child(if is_group {
-                    t(lang, "Gọi nhóm", "Group call")
-                } else {
-                    t(lang, "Gọi lại", "Call back")
                 }),
         )
         .into_any_element()
@@ -7476,61 +7058,6 @@ mod tests {
         assert!(html.contains("<b>@All</b>"));
         assert_eq!(targets.get("zalux-mention://1001").unwrap().uid, "1001");
         assert!(!targets.contains_key("zalux-mention://-1"));
-    }
-
-    #[test]
-    fn voice_timeline_advances_and_clamps_each_bar() {
-        let total = Duration::from_secs(6);
-        assert_eq!(voice_bar_fill(Duration::ZERO, total, 0), 0.0);
-        assert_eq!(voice_bar_fill(Duration::from_secs(3), total, 8), 1.0);
-        assert_eq!(voice_bar_fill(Duration::from_secs(3), total, 9), 0.0);
-        assert!((voice_bar_fill(Duration::from_millis(1500), total, 4) - 0.5).abs() < 0.001);
-        assert_eq!(voice_bar_fill(Duration::from_secs(8), total, 17), 1.0);
-        assert_eq!(voice_bar_fill(Duration::from_secs(1), Duration::ZERO, 0), 0.0);
-    }
-
-    #[test]
-    fn voice_waveform_uses_samples_from_object_or_string_params() {
-        let mut samples = vec![0; VOICE_WAVE_BARS];
-        samples[VOICE_WAVE_BARS - 1] = 100;
-        let params = serde_json::json!({"waveformSamples": samples});
-        for params in [params.clone(), Value::String(params.to_string())] {
-            let msg = api::Message {
-                raw: serde_json::json!({"params": params}).to_string(),
-                ..Default::default()
-            };
-            let heights = voice_waveform_heights(&msg);
-            assert_eq!(heights[0], 6.0);
-            assert_eq!(heights[VOICE_WAVE_BARS - 1], 22.0);
-        }
-    }
-
-    #[test]
-    fn voice_waveform_handles_empty_or_silent_samples() {
-        for samples in [vec![], vec![0; 30]] {
-            let msg = api::Message {
-                raw: serde_json::json!({"params": {"waveformSamples": samples}}).to_string(),
-                ..Default::default()
-            };
-            let heights = voice_waveform_heights(&msg);
-            assert!(heights.iter().all(|h| (6.0..=22.0).contains(h)));
-            assert_eq!(heights, voice_waveform_heights(&msg));
-        }
-    }
-
-    #[test]
-    fn voice_duration_reads_nested_milliseconds() {
-        for params in [
-            serde_json::json!({"duration": 4096}),
-            serde_json::json!(r#"{"duration":4096}"#),
-        ] {
-            let m = api::Message {
-                raw: serde_json::json!({"params": params}).to_string(),
-                ..Default::default()
-            };
-            assert_eq!(voice_duration(&m), 5);
-            assert_eq!(voice_duration_ms(&m), 4096);
-        }
     }
 
     #[test]

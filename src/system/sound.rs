@@ -1,11 +1,10 @@
-//! Quản lý âm báo tin nhắn và nhạc chuông cuộc gọi cho Zalux:
+//! Quản lý âm báo tin nhắn cho peaZL:
 //!
 //! - Thư mục âm thanh người dùng: `$XDG_DATA_HOME/zalux/sounds` (hoặc thư mục dữ liệu OS tương ứng);
-//! - Cấu hình lựa chọn chuông được lưu đồng bộ vào `shell-settings.json` và `za-setup.json`;
-//! - **Không nhúng asset độc quyền Zalo**: không có file nào trong repo,
-//!   function [`placeholder_wav`] sinh một tiếng "ding" tổng hợp (PCM sine)
-//!   ghi ra `noti-default.wav` để app vẫn có âm; user tự thả thêm
-//!   `noti-*.mp3` / `ringtone-*.mp3` vào sounds dir (README đi kèm).
+//! - Lựa chọn âm báo được lưu trong `shell-settings.json`;
+//! - **Không nhúng asset độc quyền Zalo**: function [`placeholder_wav`] sinh một tiếng "ding"
+//!   tổng hợp (PCM sine) ghi ra `noti-default.wav` để app vẫn có âm; user tự thả thêm
+//!   `noti-*.mp3` vào sounds dir (README đi kèm).
 //! - Playback: không kéo GStreamer bindings vào build; phát qua CLI player
 //!   có sẵn, ưu tiên GStreamer (`gst-play-1.0`) → PipeWire/Pulse → ALSA →
 //!   ffmpeg/mpg123/mpv/vlc. Không có player nào → silently skip.
@@ -15,9 +14,8 @@ use std::path::{Path, PathBuf};
 
 #[cfg(not(target_os = "windows"))]
 use tracing::debug;
-use serde_json::Value;
 
-use super::window_state::{self, sanitize_file_name, ShellSettings};
+use super::window_state::{self, ShellSettings};
 
 pub const PLACEHOLDER_FILE: &str = "noti-default.wav";
 
@@ -52,31 +50,6 @@ pub fn sounds_dir() -> PathBuf {
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| dirs_home().join(".local").join("share"));
     base.join("zalux").join("sounds")
-}
-
-/// Thư mục cấu hình người dùng của ứng dụng (hỗ trợ ghi đè qua biến môi trường khi test).
-/// không link vào binary UI; giữ nguyên thứ tự ưu tiên env).
-// API cho UI/settings ở slice sau — chưa có call-site trong binary.
-#[allow(dead_code)]
-pub fn call_engine_config_dir() -> PathBuf {
-    if let Ok(explicit) = std::env::var("ZALO_USER_DATA") {
-        let trimmed = explicit.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-    let base = std::env::var("XDG_CONFIG_HOME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs_home().join(".config"));
-    for name in ["ZaloData", "Zalo", "Zalux"] {
-        let cand = base.join(name);
-        if cand.is_dir() {
-            return cand;
-        }
-    }
-    base.join("ZaloData")
 }
 
 fn dirs_home() -> PathBuf {
@@ -122,17 +95,6 @@ pub struct SoundItem {
 /// Tên hiển thị tiếng Việt tinh gọn cho bộ âm thanh Mixkit đi kèm Zalux Studio.
 pub fn pretty_sound_name(file: &str, prefix: &str) -> String {
     match file {
-        "ringtone-classic.mp3" => "Điện thoại văn phòng".into(),
-        "ringtone-old.mp3" => "Điện thoại cổ điển".into(),
-        "ringtone-marimba.mp3" => "Marimba".into(),
-        "ringtone-marimba-waiting.mp3" => "Marimba chờ".into(),
-        "ringtone-hold.mp3" => "Chờ máy".into(),
-        "ringtone-waiting.mp3" => "Nhạc chờ".into(),
-        "ringtone-urgent.mp3" => "Khẩn cấp".into(),
-        "ringtone-futuristic.mp3" => "Tương lai".into(),
-        "ringtone-spell.mp3" => "Phép thuật".into(),
-        "ringtone-toy.mp3" => "Chuông vui nhộn".into(),
-        "ringtone-vintage.mp3" => "Cổ điển nhẹ".into(),
         "noti-bells.mp3" => "Chuông gió".into(),
         "noti-bubble.mp3" => "Bong bóng".into(),
         "noti-chime.mp3" => "Chuông thanh".into(),
@@ -207,7 +169,7 @@ pub fn resolve_notification_sound(dir: &Path, cfg: &ShellSettings) -> Option<Pat
 // ---------------------------------------------------------------------------
 
 /// WAV 44.1 kHz mono 16-bit: hai nốt E6→A6 có envelope, ~0.6 s. Hoàn toàn
-/// tổng hợp từ code (documented placeholder thay ringtone độc quyền).
+/// tổng hợp từ code (documented placeholder thay âm báo độc quyền).
 pub fn placeholder_wav() -> Vec<u8> {
     const RATE: u32 = 44_100;
     fn pcm16(t: f32, freq: f32, gain: f32) -> i16 {
@@ -251,81 +213,6 @@ pub fn placeholder_wav() -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------
-// Đồng bộ cấu hình nhạc chuông trong `za-setup.json`
-// ---------------------------------------------------------------------------
-
-/// Đọc `za-setup.json` từ config dir; thiếu/hỏng → object rỗng.
-// API cho UI/settings ở slice sau — chưa có call-site trong binary.
-#[allow(dead_code)]
-pub fn load_setup(cfg_dir: &Path) -> Value {
-    fs::read_to_string(cfg_dir.join("za-setup.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_else(|| Value::Object(Default::default()))
-}
-
-/// Ghi key vào `za-setup.json` (merge, giữ key khác — quickReply/camera…);
-/// value `None` = xoá key. Trả về config sau merge.
-// API cho UI/settings ở slice sau — chưa có call-site trong binary.
-#[allow(dead_code)]
-pub fn update_setup_key(cfg_dir: &Path, key: &str, value: Option<&str>) -> Value {
-    let mut cfg = load_setup(cfg_dir);
-    let obj = cfg.as_object_mut().expect("load_setup luôn trả về object");
-    match value {
-        Some(v) => obj.insert(key.to_string(), Value::String(v.to_string())),
-        None => obj.remove(key),
-    };
-    let path = cfg_dir.join("za-setup.json");
-    let _ = fs::create_dir_all(cfg_dir);
-    if let Ok(json) = serde_json::to_string_pretty(&cfg) {
-        let tmp = format!("{}.tmp", path.display());
-        if fs::write(&tmp, json).is_ok() {
-            let _ = fs::rename(&tmp, &path);
-        }
-    }
-    cfg
-}
-
-/// giống `updateAdvancedSettingsRingtone`: chọn ringtone → ghi cả `za-setup.json`
-/// (tên tệp để bộ phát âm thanh tra cứu trong thư mục sounds) lẫn `advanced-settings.json`
-/// (`sounds.ringtone` = đường dẫn tuyệt đối, cho consumer cũ).
-// API cho UI/settings ở slice sau — chưa có call-site trong binary.
-#[allow(dead_code)]
-pub fn set_ringtone(file: &str) -> Result<(), String> {
-    if file.is_empty() {
-        // mặc định: xóa key → engine dùng ringtone gốc của nó
-        update_setup_key(&call_engine_config_dir(), "ringtone", None);
-        return Ok(());
-    }
-    if !is_safe_sound_name(file) || !file.ends_with(".mp3") {
-        return Err("Tên file ringtone không hợp lệ".into());
-    }
-    let src = sounds_dir().join(file);
-    if !src.is_file() {
-        return Err("Không tìm thấy file âm thanh".into());
-    }
-    update_setup_key(&call_engine_config_dir(), "ringtone", Some(file));
-    Ok(())
-}
-
-/// Hook settings thay đổi: mirror ringtone hiện hành của ShellSettings sang
-/// `za-setup.json` ở chế độ best-effort.
-// API cho UI/settings ở slice sau — chưa có call-site trong binary.
-#[allow(dead_code)]
-pub(crate) fn sync_ringtone_setting(ringtone: &str) {
-    let _ = set_ringtone(ringtone);
-}
-
-/// Gọi khi cài đặt noti_sound đổi: persist tên file đã sanitize.
-// API cho UI/settings ở slice sau — chưa có call-site trong binary.
-#[allow(dead_code)]
-pub(crate) fn sync_noti_setting(file: &str) {
-    // giữ nhất quán sanitize với ShellSettings::merged_with_patch
-    let clean = sanitize_file_name(file);
-    window_state::update_settings(&serde_json::json!({ "noti_sound": clean }));
-}
-
-// ---------------------------------------------------------------------------
 // Playback
 // ---------------------------------------------------------------------------
 
@@ -354,82 +241,13 @@ where
     candidates.iter().copied().find(|c| has(c))
 }
 
-/// Player hỗ trợ trực tiếp định dạng nén voice (`.aac`, `.m4a`, `.opus`, `.ogg`, `.amr`).
-/// Bỏ `pw-play` (libsndfile không giải mã AAC/M4A), `mpg123` (chỉ MP3) và không ưu tiên
-/// `gst-play-1.0` trước `ffplay`/`mpv` vì nhiều máy Linux thiếu `gst-libav`/AAC plugin.
-pub fn choose_voice_player<P>(has: P) -> Option<&'static str>
-where
-    P: Fn(&str) -> bool,
-{
-    let candidates: &[&str] = &["afplay", "ffplay", "mpv", "cvlc"];
-    candidates.iter().copied().find(|c| has(c))
-}
-
-/// Windows WinMM MCI (`winmm.dll`) chỉ giải mã ổn định `.wav` và `.mp3`;
-/// các định dạng voice Zalo (`.aac`, `.m4a`, `.ogg`, `.opus`, `.amr`) cần chuyển sang WAV PCM qua `ffmpeg`.
+/// Windows WinMM MCI (`winmm.dll`) chỉ giải mã ổn định `.wav` và `.mp3`
+/// (không còn chuyển mã các định dạng khác qua `ffmpeg`).
 pub fn is_mci_native_audio(file: &Path) -> bool {
     file.extension()
         .and_then(|e| e.to_str())
         .map(|e| matches!(e.to_ascii_lowercase().as_str(), "wav" | "mp3"))
         .unwrap_or(false)
-}
-
-/// File âm thanh nén kiểu VoiceMessage cần decoder có AAC/Opus (`ffplay`/`mpv`/`afplay` hoặc `ffmpeg` → WAV).
-pub fn is_compressed_voice_audio(file: &Path) -> bool {
-    file.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| {
-            matches!(
-                e.to_ascii_lowercase().as_str(),
-                "aac" | "m4a" | "ogg" | "opus" | "amr" | "3gp" | "webm" | "flac"
-            )
-        })
-        .unwrap_or(false)
-}
-
-static VOICE_WAV_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-/// Chuyển mã file âm thanh (vd `.aac`/`.m4a` voice Zalo) sang WAV PCM 16-bit tạm qua `ffmpeg`
-/// để Windows WinMM MCI hoặc PipeWire/Pulse (`pw-play`/`paplay`/`aplay`) phát được 100% không phụ thuộc codec.
-pub fn transcode_audio_to_temp_wav(file: &Path) -> Result<PathBuf, String> {
-    let seq = VOICE_WAV_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = std::env::temp_dir().join(format!(
-        "zalux-voice-{}-{seq}.wav",
-        std::process::id()
-    ));
-    let mut cmd = std::process::Command::new(crate::app::video_player::resolve_media_bin("ffmpeg"));
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt as _;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let out = cmd
-        .args([
-            "-y",
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "file",
-            "-i",
-        ])
-        .arg(file)
-        .args(["-vn", "-ar", "44100", "-ac", "1", "-f", "wav"])
-        .arg(&tmp)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .map_err(|e| format!("Không chạy được ffmpeg để phát tin nhắn thoại: {e}"))?;
-    if !out.status.success() {
-        let _ = fs::remove_file(&tmp);
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            "Không giải mã được âm thanh tin nhắn thoại".to_string()
-        } else {
-            format!("Lỗi giải mã âm thanh: {stderr}")
-        });
-    }
-    Ok(tmp)
 }
 
 /// Args của từng player (khớp theo binary do `choose_player` trả về).
@@ -456,21 +274,16 @@ fn player_args(player: &str, file: &Path) -> Vec<String> {
 
 static PREVIEW_CHILD: std::sync::OnceLock<std::sync::Mutex<Option<std::process::Child>>> =
     std::sync::OnceLock::new();
-static PREVIEW_TMP_WAV: std::sync::OnceLock<std::sync::Mutex<Option<PathBuf>>> =
-    std::sync::OnceLock::new();
 static PREVIEW_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(target_os = "windows")]
 static PREVIEW_ACTIVE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(target_os = "windows")]
 static MCI_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-static RING_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static RING_CHILD: std::sync::OnceLock<std::sync::Mutex<Option<std::process::Child>>> =
-    std::sync::OnceLock::new();
 
 #[cfg(target_os = "windows")]
 mod win_audio {
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
 
     use super::MCI_SEQ;
@@ -551,22 +364,11 @@ mod win_audio {
         file: std::path::PathBuf,
         gen: u64,
         gen_cell: &'static AtomicU64,
-        cleanup_after: bool,
     ) -> bool {
         std::thread::Builder::new()
             .name("zalux-win-preview".into())
             .spawn(move || {
-                let ok = play_blocking_until(&file, || gen_cell.load(Ordering::SeqCst) == gen);
-                if !ok && !cleanup_after && gen_cell.load(Ordering::SeqCst) == gen {
-                    if let Ok(wav) = super::transcode_audio_to_temp_wav(&file) {
-                        let _ =
-                            play_blocking_until(&wav, || gen_cell.load(Ordering::SeqCst) == gen);
-                        let _ = std::fs::remove_file(&wav);
-                    }
-                }
-                if cleanup_after {
-                    let _ = std::fs::remove_file(&file);
-                }
+                let _ = play_blocking_until(&file, || gen_cell.load(Ordering::SeqCst) == gen);
                 let _ = super::PREVIEW_ACTIVE_GEN.compare_exchange(
                     gen,
                     0,
@@ -575,20 +377,6 @@ mod win_audio {
                 );
             })
             .is_ok()
-    }
-
-    pub fn run_ringtone_loop(file: std::path::PathBuf, active: &'static AtomicBool) {
-        while active.load(Ordering::SeqCst) {
-            if !play_blocking_until(&file, || active.load(Ordering::SeqCst)) {
-                break;
-            }
-            for _ in 0..8 {
-                if !active.load(Ordering::SeqCst) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        }
     }
 }
 
@@ -633,14 +421,6 @@ pub fn stop_preview() {
             let _ = c.wait();
         }
     }
-    if let Ok(mut g) = PREVIEW_TMP_WAV
-        .get_or_init(|| std::sync::Mutex::new(None))
-        .lock()
-    {
-        if let Some(tmp) = g.take() {
-            let _ = fs::remove_file(tmp);
-        }
-    }
 }
 
 pub fn preview_generation() -> u64 {
@@ -668,54 +448,34 @@ pub fn preview_is_playing() -> bool {
             return true;
         }
         child.take();
-        drop(child);
-        if let Ok(mut g) = PREVIEW_TMP_WAV
-            .get_or_init(|| std::sync::Mutex::new(None))
-            .lock()
-        {
-            if let Some(tmp) = g.take() {
-                let _ = fs::remove_file(tmp);
-            }
-        }
         false
     }
 }
 
-/// Phát file âm thanh / tin nhắn thoại (nên gọi trên luồng nền vì có thể giải mã AAC/M4A qua `ffmpeg`).
-/// Trả về `Ok(playback_gen)` khi tiến trình phát đã chạy, hoặc `Err` nếu không giải mã / không có trình phát hợp lệ.
+/// Phát file âm báo để nghe thử (nên gọi trên luồng nền).
+/// Trả về `Ok(playback_gen)` khi tiến trình phát đã chạy, hoặc `Err` nếu định dạng không được
+/// hỗ trợ / không có trình phát hợp lệ. Không còn chuyển mã qua `ffmpeg`.
 pub fn play_preview_checked(file: &Path) -> Result<u64, String> {
     stop_preview();
     #[cfg(target_os = "windows")]
     {
-        let (target, cleanup) = if is_mci_native_audio(file) {
-            (file.to_path_buf(), false)
-        } else {
-            (transcode_audio_to_temp_wav(file)?, true)
-        };
+        // Windows MCI chỉ giải mã ổn định `.wav` / `.mp3`.
+        if !is_mci_native_audio(file) {
+            return Err("Chỉ hỗ trợ âm báo định dạng .wav hoặc .mp3".into());
+        }
         let gen = PREVIEW_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         PREVIEW_ACTIVE_GEN.store(gen, std::sync::atomic::Ordering::SeqCst);
-        let started = win_audio::play_preview_async(target.clone(), gen, &PREVIEW_GEN, cleanup);
+        let started = win_audio::play_preview_async(file.to_path_buf(), gen, &PREVIEW_GEN);
         if !started {
             PREVIEW_ACTIVE_GEN.store(0, std::sync::atomic::Ordering::SeqCst);
-            if cleanup {
-                let _ = fs::remove_file(&target);
-            }
             return Err("Không mở được trình phát âm thanh trên hệ thống".into());
         }
         return Ok(gen);
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let store_child = |mut child: std::process::Child, wav: Option<PathBuf>| -> Result<u64, String> {
+        let store_child = |mut child: std::process::Child| -> Result<u64, String> {
             let gen = PREVIEW_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-            if let Some(tmp) = wav {
-                if let Ok(mut g) = PREVIEW_TMP_WAV
-                    .get_or_init(|| std::sync::Mutex::new(None))
-                    .lock()
-                {
-                    *g = Some(tmp);
-                }
-            }
             if let Ok(mut g) = PREVIEW_CHILD
                 .get_or_init(|| std::sync::Mutex::new(None))
                 .lock()
@@ -727,134 +487,16 @@ pub fn play_preview_checked(file: &Path) -> Result<u64, String> {
             let _ = child.wait();
             Err("Không lưu được trạng thái trình phát âm thanh".into())
         };
-        if is_compressed_voice_audio(file) {
-            if let Some(player) = choose_voice_player(which) {
-                if let Some(child) = spawn_player_with_name(player, file) {
-                    return store_child(child, None);
-                }
-            }
-            // Không có ffplay/mpv/afplay/cvlc → giải mã sang WAV PCM qua ffmpeg rồi phát bằng pw-play/paplay/aplay.
-            let wav = transcode_audio_to_temp_wav(file)?;
-            let Some(child) = spawn_player(&wav) else {
-                let _ = fs::remove_file(&wav);
-                return Err(
-                    "Không tìm thấy trình phát âm thanh (ffplay, mpv, pw-play hoặc paplay)".into(),
-                );
-            };
-            return store_child(child, Some(wav));
+        match spawn_player(file) {
+            Some(child) => store_child(child),
+            None => Err("Không tìm thấy trình phát âm thanh trên hệ thống".into()),
         }
-        if let Some(child) = spawn_player(file) {
-            return store_child(child, None);
-        }
-        let wav = transcode_audio_to_temp_wav(file)?;
-        let Some(child) = spawn_player(&wav) else {
-            let _ = fs::remove_file(&wav);
-            return Err("Không tìm thấy trình phát âm thanh trên hệ thống".into());
-        };
-        store_child(child, Some(wav))
     }
 }
 
 /// Nghe thử âm thanh trong Zalux Studio (tự ngắt bản đang phát trước đó).
 pub fn play_preview(file: &Path) -> bool {
     play_preview_checked(file).is_ok()
-}
-
-/// Tìm file nhạc chuông đang chọn (hoặc ringtone-marimba mặc định / placeholder).
-pub fn resolve_ringtone_sound(dir: &Path, cfg: &ShellSettings) -> Option<PathBuf> {
-    let pick = |name: &str| -> Option<PathBuf> {
-        let p = dir.join(name);
-        (p.is_file()).then_some(p)
-    };
-    if !cfg.ringtone.is_empty() {
-        if let Some(p) = pick(&cfg.ringtone) {
-            return Some(p);
-        }
-    }
-    if let Some(p) = pick("ringtone-marimba.mp3") {
-        return Some(p);
-    }
-    if let Some(item) = list_by_prefix(&list_dir_names(dir), "ringtone-").into_iter().next() {
-        return Some(dir.join(item.file));
-    }
-    pick(PLACEHOLDER_FILE)
-}
-
-/// Bắt đầu đổ chuông lặp lại khi có cuộc gọi đến (tự dừng khi gọi `stop_ringtone_loop`).
-pub fn start_ringtone_loop() {
-    use std::sync::atomic::Ordering;
-    let cfg = window_state::settings();
-    if !cfg.sound {
-        return;
-    }
-    if RING_ACTIVE.swap(true, Ordering::SeqCst) {
-        return; // đã đang đổ chuông
-    }
-    let dir = sounds_dir();
-    let Some(file) = resolve_ringtone_sound(&dir, &cfg) else {
-        RING_ACTIVE.store(false, Ordering::SeqCst);
-        return;
-    };
-    std::thread::spawn(move || {
-        #[cfg(target_os = "windows")]
-        {
-            win_audio::run_ringtone_loop(file, &RING_ACTIVE);
-            return;
-        }
-        #[cfg(not(target_os = "windows"))]
-        while RING_ACTIVE.load(Ordering::SeqCst) {
-            let Some(child) = spawn_player(&file) else {
-                break;
-            };
-            let cell = RING_CHILD.get_or_init(|| std::sync::Mutex::new(None));
-            if let Ok(mut g) = cell.lock() {
-                *g = Some(child);
-            }
-            // Chờ phát xong 1 lượt (poll nhẹ để ngắt tức thì khi người dùng nghe/từ chối).
-            loop {
-                if !RING_ACTIVE.load(Ordering::SeqCst) {
-                    if let Ok(mut g) = cell.lock() {
-                        if let Some(mut c) = g.take() {
-                            let _ = c.kill();
-                            let _ = c.wait();
-                        }
-                    }
-                    return;
-                }
-                let finished = if let Ok(mut g) = cell.lock() {
-                    match g.as_mut() {
-                        Some(c) => matches!(c.try_wait(), Ok(Some(_)) | Err(_)),
-                        None => true,
-                    }
-                } else {
-                    true
-                };
-                if finished {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(120));
-            }
-            // Nghỉ ngắn giữa 2 hồi chuông.
-            for _ in 0..8 {
-                if !RING_ACTIVE.load(Ordering::SeqCst) {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-        }
-    });
-}
-
-/// Dừng đổ chuông cuộc gọi đến ngay lập tức.
-pub fn stop_ringtone_loop() {
-    use std::sync::atomic::Ordering;
-    RING_ACTIVE.store(false, Ordering::SeqCst);
-    if let Ok(mut g) = RING_CHILD.get_or_init(|| std::sync::Mutex::new(None)).lock() {
-        if let Some(mut c) = g.take() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
-    }
 }
 
 /// Bộ âm thanh Mixkit (giấy phép Mixkit Free License) đi kèm Zalux Studio.
@@ -873,17 +515,6 @@ const BUNDLED_SOUNDS: &[(&str, &[u8])] = &[
     ("noti-pop.mp3", include_bytes!("../../assets/sounds/noti-pop.mp3")),
     ("noti-positive.mp3", include_bytes!("../../assets/sounds/noti-positive.mp3")),
     ("noti-scifi.mp3", include_bytes!("../../assets/sounds/noti-scifi.mp3")),
-    ("ringtone-classic.mp3", include_bytes!("../../assets/sounds/ringtone-classic.mp3")),
-    ("ringtone-futuristic.mp3", include_bytes!("../../assets/sounds/ringtone-futuristic.mp3")),
-    ("ringtone-hold.mp3", include_bytes!("../../assets/sounds/ringtone-hold.mp3")),
-    ("ringtone-marimba.mp3", include_bytes!("../../assets/sounds/ringtone-marimba.mp3")),
-    ("ringtone-marimba-waiting.mp3", include_bytes!("../../assets/sounds/ringtone-marimba-waiting.mp3")),
-    ("ringtone-old.mp3", include_bytes!("../../assets/sounds/ringtone-old.mp3")),
-    ("ringtone-spell.mp3", include_bytes!("../../assets/sounds/ringtone-spell.mp3")),
-    ("ringtone-toy.mp3", include_bytes!("../../assets/sounds/ringtone-toy.mp3")),
-    ("ringtone-urgent.mp3", include_bytes!("../../assets/sounds/ringtone-urgent.mp3")),
-    ("ringtone-vintage.mp3", include_bytes!("../../assets/sounds/ringtone-vintage.mp3")),
-    ("ringtone-waiting.mp3", include_bytes!("../../assets/sounds/ringtone-waiting.mp3")),
 ];
 
 fn which_in_dirs<I>(dirs: I, name: &str, windows_exe: bool) -> bool
@@ -967,19 +598,15 @@ pub fn prepare(dir: &Path) {
 }
 
 pub const PLACEHOLDER_README: &str = "\
-Zalux sounds
+peaZL sounds
 ============
 Thả các file âm thanh vào thư mục này (tên không dấu cách đặc biệt, chỉ
 a-z 0-9 . _ - space, tối đa 128 ký tự):
 
   noti-<ten>.mp3|wav|ogg      -> danh sách âm thông báo (cài đặt > Thông báo)
-  ringtone-<ten>.mp3          -> danh sách ringtone cho cuộc gọi đến
-                                 (zcall-engine đọc za-setup.json -> key `ringtone`)
 
 noti-default.wav là âm \"ding\" tổng hợp bằng code (placeholder, không phải
-asset của Zalo). Zalo không cho phép phân phối ringtone độc quyền kèm app,
-nên repo này không chứa asset nào khác; muốn dùng bản gốc, chép tay vào
-đây theo cấu trúc thư mục sounds của app Zalo trên máy.
+asset của Zalo).
 ";
 
 #[cfg(test)]
@@ -1002,7 +629,7 @@ mod tests {
     #[test]
     fn safe_name_rules() {
         assert!(is_safe_sound_name("noti-a.mp3"));
-        assert!(is_safe_sound_name("ringtone my song.wav"));
+        assert!(is_safe_sound_name("noti my song.wav"));
         assert!(is_safe_sound_name("x.ogg"));
         assert!(!is_safe_sound_name("sub/dir/x.mp3"));
         assert!(!is_safe_sound_name("/abs/x.mp3"));
@@ -1018,7 +645,7 @@ mod tests {
         let entries = vec![
             "noti-chuong cua.mp3".to_string(),
             "noti-x_giản_dị.wav".to_string(),
-            "ringtone-zalo.mp3".to_string(),
+            "other-zalo.mp3".to_string(),
             "noti-bad;name.mp3".to_string(),
             "README.txt".to_string(),
             "noti.ogg".to_string(),
@@ -1127,36 +754,6 @@ mod tests {
     }
 
     #[test]
-    fn za_setup_update_merges_and_removes() {
-        let dir = temp_dir("setup");
-        fs::write(
-            dir.join("za-setup.json"),
-            r#"{"ringtone":"old.mp3","quickReply":{"enabled":true,"items":["ok"]}}"#,
-        )
-        .unwrap();
-        update_setup_key(&dir, "ringtone", Some("new.mp3"));
-        let cfg = load_setup(&dir);
-        assert_eq!(cfg["ringtone"], "new.mp3");
-        // các khoá cấu hình khác giữ nguyên vẹn
-        assert!(cfg["quickReply"].is_object());
-        update_setup_key(&dir, "ringtone", None);
-        assert!(load_setup(&dir).get("ringtone").is_none());
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn set_ringtone_validates() {
-        // set_ringtone chạm env global (sounds/config dir) — test riêng phần
-        // validate tên qua API thuần:
-        assert!(is_safe_sound_name("ringtone-a.mp3"));
-        // ringtone cho engine chỉ nhận .mp3 (wav/ogg là noti-only)
-        let r = set_ringtone("../evil.mp3");
-        assert!(r.is_err());
-        let r2 = set_ringtone("ringtone-a.wav");
-        assert!(r2.is_err()); // ringtone engine chỉ nhận mp3
-    }
-
-    #[test]
     fn choose_player_order() {
         // chỉ có aplay → wav dùng aplay
         assert_eq!(choose_player(|n| n == "aplay", true), Some("aplay"));
@@ -1234,22 +831,11 @@ mod tests {
     }
 
     #[test]
-    fn voice_player_skips_pw_play_and_mci_flags_aac_for_transcode() {
-        // pw-play không giải mã được .aac/.m4a → không được chọn cho voice nén.
-        assert_eq!(choose_voice_player(|n| n == "pw-play" || n == "mpg123"), None);
-        assert_eq!(
-            choose_voice_player(|n| n == "pw-play" || n == "ffplay"),
-            Some("ffplay")
-        );
-        assert_eq!(
-            choose_voice_player(|n| n == "pw-play" || n == "mpv"),
-            Some("mpv")
-        );
-        assert!(is_compressed_voice_audio(Path::new("voice-123.aac")));
-        assert!(is_compressed_voice_audio(Path::new("voice-123.m4a")));
-        assert!(!is_compressed_voice_audio(Path::new("noti.wav")));
+    fn mci_chi_phat_wav_va_mp3() {
+        // Windows MCI chỉ giải mã ổn định .wav/.mp3 (không còn chuyển mã qua ffmpeg).
         assert!(is_mci_native_audio(Path::new("noti.mp3")));
         assert!(is_mci_native_audio(Path::new("noti.wav")));
-        assert!(!is_mci_native_audio(Path::new("voice-123.aac")));
+        assert!(!is_mci_native_audio(Path::new("noti.aac")));
+        assert!(!is_mci_native_audio(Path::new("noti.ogg")));
     }
 }

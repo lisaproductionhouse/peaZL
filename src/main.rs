@@ -497,16 +497,11 @@ fn main() {
 
         let main_win: Rc<RefCell<Option<WindowHandle<Root>>>> = Rc::new(RefCell::new(None));
         let reopening_main: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
-        let incoming_win: Rc<RefCell<Option<WindowHandle<ui::call_window::IncomingCallWindowView>>>> =
-            Rc::new(RefCell::new(None));
-        let active_win: Rc<RefCell<Option<WindowHandle<Root>>>> = Rc::new(RefCell::new(None));
 
         // Đăng ký bộ lắng nghe mức ứng dụng (sống ngay cả khi cửa sổ chính đang thu gọn xuống khay hệ thống).
         {
             let main_win_sub = main_win.clone();
             let reopening_sub = reopening_main.clone();
-            let incoming_win_sub = incoming_win.clone();
-            let active_win_sub = active_win.clone();
             let boot_win_sub = boot_win.clone();
             let icon_sub = app_icon.clone();
             cx.subscribe(&store, move |store, ev: &app::AppEvent, cx| match ev {
@@ -609,28 +604,12 @@ fn main() {
                         std::process::exit(0);
                     });
                 }
-                app::AppEvent::SyncIncomingCallWindow(popup) => {
-                    ui::call_window::sync_incoming_window(
-                        &mut incoming_win_sub.borrow_mut(),
-                        store.clone(),
-                        popup.clone(),
-                        cx,
-                    );
-                }
-                app::AppEvent::SyncActiveCallWindow(snap) => {
-                    ui::active_call_window::sync_active_call_window(
-                        &mut active_win_sub.borrow_mut(),
-                        store.clone(),
-                        snap.clone(),
-                        cx,
-                    );
-                }
                 _ => {}
             })
             .detach();
         }
 
-        // Khởi chạy event pump WS/Sync/Call/System + refresh định kỳ + kiểm tra cập nhật nền + khôi phục phiên.
+        // Khởi chạy event pump WS/Sync/System + refresh định kỳ + kiểm tra cập nhật nền + khôi phục phiên.
         app::events::start_event_pump(store.clone(), cx);
         app::events::start_periodic_refresh(store.clone(), cx);
         app::updater_actions::start_background_update_check(store.clone(), cx);

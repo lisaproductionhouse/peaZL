@@ -7,7 +7,6 @@ license = "GPL-3.0-only"
 
 [dependencies]
 zalo-core = { path = "../zalo-core" }
-zalo-media = { path = "../zalo-media" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 md5 = "0.7"
@@ -28,8 +27,6 @@ jxl-oxide = "0.11"
 [target.'cfg(target_os = "linux")'.dependencies]
 rusqlite = { version = "0.32", features = ["bundled-sqlcipher"] }
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
-zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
-futures-lite = "2"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl"] }

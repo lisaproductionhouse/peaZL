@@ -1908,109 +1908,6 @@ pub struct ReminderDetailState {
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct CallUi {
-    pub call_id: u64,
-    pub peer_uid: String,
-    pub name: String,
-    pub avatar: String,
-    pub state: String,
-    pub video: bool,
-    pub cam_on: bool,
-    pub sharing_screen: bool,
-    pub peer_cam_on: bool,
-    pub peer_muted: bool,
-    pub muted: bool,
-    pub speaker_off: bool,
-    pub minimized: bool,
-    pub maximized: bool,
-    pub error: String,
-    pub started_ms: i64,
-    pub has_remote_video: bool,
-    pub video_w: u32,
-    pub video_h: u32,
-    pub is_portrait: bool,
-    pub portrait_streak: u8,
-    pub has_local_video: bool,
-}
-
-#[derive(Clone, PartialEq, Debug, Default)]
-pub struct GroupMemberUi {
-    pub id: String,
-    pub name: String,
-    pub avatar: String,
-    pub muted: bool,
-    pub video: bool,
-    pub call_state: i64,
-    pub me: bool,
-}
-
-#[derive(Clone, PartialEq, Debug, Default)]
-pub struct GroupUi {
-    pub call_id: String,
-    pub conv_id: String,
-    pub host_id: String,
-    pub name: String,
-    pub avatar: String,
-    pub state: String,
-    pub video: bool,
-    pub muted: bool,
-    pub speaker_off: bool,
-    pub cam_on: bool,
-    pub sharing_screen: bool,
-    pub started_ms: i64,
-    pub error: String,
-    pub members: Vec<GroupMemberUi>,
-    pub speaking: Vec<u32>,
-    pub has_media: bool,
-    pub count: i64,
-    pub minimized: bool,
-    pub maximized: bool,
-}
-
-impl GroupUi {
-    pub fn incoming(&self) -> bool {
-        self.state == "incoming"
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct IncomingPopupState {
-    pub call_id: String,
-    pub peer_uid: String,
-    pub name: String,
-    pub avatar: String,
-    pub video: bool,
-    pub is_group: bool,
-    pub quick_replies: Vec<String>,
-}
-
-#[derive(Clone, PartialEq, Debug, Default)]
-pub enum ActiveCallSnapshot {
-    #[default]
-    None,
-    OneToOne(CallUi),
-    Group(GroupUi),
-}
-
-impl ActiveCallSnapshot {
-    pub fn is_active(&self) -> bool {
-        match self {
-            Self::None => false,
-            Self::OneToOne(c) => c.state != "incoming" && c.state != "incoming-ended",
-            Self::Group(g) => g.state != "incoming" && g.state != "incoming-ended",
-        }
-    }
-
-    pub fn is_ended(&self) -> bool {
-        match self {
-            Self::None => true,
-            Self::OneToOne(c) => c.state == "ended" || c.state == "incoming-ended",
-            Self::Group(g) => g.state == "ended" || g.state == "incoming-ended",
-        }
-    }
-}
-
-#[derive(Clone, PartialEq, Debug, Default)]
 pub struct MsgDetailState {
     pub idx: usize,
     pub loading: bool,
@@ -2111,8 +2008,6 @@ pub enum AppEvent {
     LoggedInChanged(bool),
     FocusMainWindow,
     QuitApp,
-    SyncIncomingCallWindow(Option<IncomingPopupState>),
-    SyncActiveCallWindow(ActiveCallSnapshot),
     MediaCacheUpdated(String),
     ComposerInsertText(String),
     ComposerSetDraft(String),

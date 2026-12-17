@@ -1,7 +1,7 @@
 //! Không gian Danh bạ / Bạn bè & các hộp thoại Tạo nhóm / Mời thành viên (100% GPUI).
 //!
 //! Cấu trúc thành phần giao diện:
-//! - [`ContactsPaneView`]: 4 tab (0 Danh sách bạn bè A-Z/Online + tìm kiếm + mở chat + gọi thoại/video +
+//! - [`ContactsPaneView`]: 4 tab (0 Danh sách bạn bè A-Z/Online + tìm kiếm + mở chat +
 //!   thêm vào nhóm + hồ sơ + chặn + huỷ kết bạn; 1 Danh sách nhóm + sĩ số + mở chat + rời nhóm;
 //!   2 Lời mời kết bạn: Đã nhận [Đồng ý/Từ chối], Đã gửi [Thu hồi], Gợi ý [Kết bạn], kèm tìm theo SĐT;
 //!   3 Tìm & Thêm bạn bằng SĐT độc lập).
@@ -23,7 +23,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 
 use crate::api;
-use crate::app::{AppStore, call_actions, social_actions, spawn_bg};
+use crate::app::{AppStore, social_actions, spawn_bg};
 use crate::i18n::{Lang, t};
 use crate::ui::common::{
     action_btn, count_badge, fmt_rel_time, icon_btn, modal_backdrop, modal_header, render_avatar,
@@ -869,16 +869,6 @@ impl ContactsPaneView {
                         let st_chat = store_item.clone();
                         let uid_chat = f.uid.clone();
 
-                        let st_audio = store_item.clone();
-                        let uid_audio = f.uid.clone();
-                        let name_audio = f.name.clone();
-                        let av_audio = f.avatar.clone();
-
-                        let st_video = store_item.clone();
-                        let uid_video = f.uid.clone();
-                        let name_video = f.name.clone();
-                        let av_video = f.avatar.clone();
-
                         let st_info = store_item.clone();
                         let info_member = api::GroupMember {
                             uid: f.uid.clone(),
@@ -967,46 +957,6 @@ impl ContactsPaneView {
                                                     social_actions::open_direct_chat(
                                                         st_chat.clone(),
                                                         uid_chat.clone(),
-                                                        cx,
-                                                    );
-                                                },
-                                            ))
-                                            .child(contact_tip_icon_btn(
-                                                ElementId::Name(SharedString::from(format!(
-                                                    "fr-call-{uid_key}"
-                                                ))),
-                                                IconKind::Phone,
-                                                15.5,
-                                                t(lang, "Gọi thoại", "Voice call"),
-                                                false,
-                                                pal,
-                                                move |_, _, cx| {
-                                                    call_actions::start_call_with_peer(
-                                                        st_audio.clone(),
-                                                        uid_audio.clone(),
-                                                        name_audio.clone(),
-                                                        av_audio.clone(),
-                                                        false,
-                                                        cx,
-                                                    );
-                                                },
-                                            ))
-                                            .child(contact_tip_icon_btn(
-                                                ElementId::Name(SharedString::from(format!(
-                                                    "fr-vcall-{uid_key}"
-                                                ))),
-                                                IconKind::Video,
-                                                15.5,
-                                                t(lang, "Gọi video", "Video call"),
-                                                false,
-                                                pal,
-                                                move |_, _, cx| {
-                                                    call_actions::start_call_with_peer(
-                                                        st_video.clone(),
-                                                        uid_video.clone(),
-                                                        name_video.clone(),
-                                                        av_video.clone(),
-                                                        true,
                                                         cx,
                                                     );
                                                 },

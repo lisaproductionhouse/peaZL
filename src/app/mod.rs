@@ -2,7 +2,6 @@
 //! điều phối sự kiện realtime và toàn bộ luồng nghiệp vụ bất đồng bộ.
 
 pub mod bank_qr;
-pub mod call_actions;
 pub mod chat_actions;
 pub mod events;
 pub mod folder_zip;
@@ -13,7 +12,6 @@ pub mod store;
 pub mod sync_actions;
 pub mod types;
 pub mod updater_actions;
-pub mod video_player;
 
 use std::future::Future;
 use std::path::Path;

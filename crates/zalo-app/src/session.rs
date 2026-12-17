@@ -671,8 +671,6 @@ impl AppCore {
     pub(crate) fn force_logout(&self) {
         self.bump_session_gen();
         self.set_cancel(true);
-        let _ = self.call.hangup();
-        crate::group_engine::force_stop(self);
         crate::sync::reset_state(self);
         self.stop_live();
         let _ = self.clear_session_state();
@@ -697,10 +695,8 @@ impl AppCore {
         let acct_dir = self.account_data_dir();
         let data_dir = self.data_dir.clone();
 
-        // 1. Dừng ngay toàn bộ sync, cuộc gọi, và ngắt mọi truy vấn SQLite đang kẹt TRƯỚC khi chờ mạng.
+        // 1. Dừng ngay toàn bộ sync và ngắt mọi truy vấn SQLite đang kẹt TRƯỚC khi chờ mạng.
         self.set_cancel(true);
-        let _ = self.call.hangup();
-        crate::group_engine::force_stop(self);
         crate::sync::reset_state(self);
         self.db.interrupt_all();
 

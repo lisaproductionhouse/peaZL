@@ -450,25 +450,6 @@ pub fn render_image_from_rgba(
     Some(Arc::new(RenderImage::new(frames)))
 }
 
-/// Tạo `Arc<RenderImage>` từ khung RGB24 (từ `LiveVideoDecoder` của cuộc gọi 1-1 / nhóm).
-pub fn render_image_from_rgb24(width: u32, height: u32, rgb: &[u8]) -> Option<Arc<RenderImage>> {
-    let pixels = width as usize * height as usize;
-    if pixels == 0 || rgb.len() < pixels * 3 {
-        return None;
-    }
-    let mut bgra = Vec::with_capacity(pixels * 4);
-    for px in rgb[..pixels * 3].chunks_exact(3) {
-        bgra.push(px[2]);
-        bgra.push(px[1]);
-        bgra.push(px[0]);
-        bgra.push(255);
-    }
-    let img = RgbaImage::from_raw(width, height, bgra)?;
-    let mut frames = SmallVec::<[Frame; 1]>::new();
-    frames.push(Frame::new(img));
-    Some(Arc::new(RenderImage::new(frames)))
-}
-
 /// Ngưỡng an toàn kết cấu GPU (Vulkan maxImageDimension2D tối thiểu 4096) và trần tổng số pixel
 /// (~12 triệu pixel ≈ tối đa 48 MB BGRA, giữ 100% nguyên nét cho ảnh chụp màn hình/tài liệu dài
 /// và ảnh 2K/4K, chỉ scale nhẹ ảnh camera siêu nặng 16–48MP).

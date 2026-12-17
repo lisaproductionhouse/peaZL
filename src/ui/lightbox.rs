@@ -1,4 +1,4 @@
-//! Lightbox toàn màn hình thuần GPUI để xem ảnh và phát video trực tiếp.
+//! Lightbox toàn màn hình thuần GPUI để xem ảnh (video chỉ hiện ảnh bìa + mở bằng ứng dụng ngoài).
 //!
 //! Tính năng:
 //! - Thanh công cụ trên: bộ đếm `index+1 / total`, Thu nhỏ / Đặt lại 100% / Phóng to (`0.5x..3.0x`),
@@ -7,12 +7,12 @@
 //! - Sân khấu chính:
 //!   - Ảnh tải bất đồng bộ qua `media_cache::request_image` với xoay 0/90/180/270° và thu phóng,
 //!     hỗ trợ kéo pan khi đang phóng to, cuộn chuột để zoom, bấm nền đen để đóng.
-//!   - Video hiển thị poster + nút "Mở video bằng trình phát hệ thống" (`open_or_download_file`)
-//!     và nút mở trình duyệt (`open_external`).
+//!   - Video hiển thị ảnh bìa + nút Phát: bấm để tải về rồi mở bằng trình phát video mặc định của hệ
+//!     thống (`open_or_download_file`); thanh công cụ có thêm nút mở trình duyệt (`open_external`).
+//!     Ứng dụng KHÔNG giải mã/phát video bên trong (tiết kiệm RAM, không cần ffmpeg).
 //! - Mũi tên Trước / Sau ở hai bên + dải filmstrip thumbnail cửa sổ trượt bên dưới.
 //! - Phím tắt đầy đủ: `Escape`, `Left`, `Right`, `+`/`=`, `-`/`_`, `0`, `r`.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,16 +21,13 @@ use gpui::{
     AnyElement, App, AsyncApp, Context, Entity, FocusHandle, Focusable, FontWeight, ImageSource,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
     RenderImage, ScrollDelta, ScrollEvent, SharedString, Subscription, Window, div, img, px,
-    relative,
 };
 use gpui_component::tooltip::Tooltip;
 
 use crate::api;
 use crate::app::{
     AppEvent, AppStore, SideCtxMenu, SideCtxTarget, SideMediaKind, chat_actions, media_cache,
-    spawn_bg,
 };
-use crate::app::video_player::{VideoPlayer, VideoTickState, fmt_video_time, probe_video};
 use crate::i18n::t;
 use crate::ui::icons::{IconKind, icon};
 use crate::ui::media as m;
@@ -116,10 +113,6 @@ pub struct LightboxView {
     backdrop_down_pos: Option<(f64, f64)>,
     last_slide_key: String,
     was_open: bool,
-    video_player: VideoPlayer,
-    video_url: String,
-    video_tick_running: bool,
-    video_fullscreen: bool,
     close_reclaim_seq: u64,
     cached_matched_msg_idx: Option<(String, Option<usize>)>,
     _subs: Vec<Subscription>,
@@ -147,8 +140,6 @@ impl LightboxView {
                 this.backdrop_down_pos = None;
                 this.last_slide_key.clear();
                 this.cached_matched_msg_idx = None;
-                this.video_fullscreen = false;
-                this.stop_video();
                 if was {
                     media_cache::release_after_lightbox();
                     let _ = media_cache::flush_dropped_images(cx);
@@ -168,10 +159,6 @@ impl LightboxView {
             backdrop_down_pos: None,
             last_slide_key: String::new(),
             was_open: false,
-            video_player: VideoPlayer::new(),
-            video_url: String::new(),
-            video_tick_running: false,
-            video_fullscreen: false,
             close_reclaim_seq: 0,
             cached_matched_msg_idx: None,
             _subs: vec![sub],
@@ -180,7 +167,7 @@ impl LightboxView {
 
     /// Xả RAM/VRAM 2 nhịp trễ sau khi đóng Lightbox:
     /// - Nhịp 1 (~140ms): sau khi GPUI vẽ xong khung không còn Lightbox (`finish_frame` đã xoá texture
-    ///   khỏi `WgpuAtlas`), luồng `wgpu-atlas-reclaim` đã poll GPU và `ffmpeg` đã thoát + thả `scratch`.
+    ///   khỏi `WgpuAtlas`), luồng `wgpu-atlas-reclaim` đã poll GPU.
     /// - Nhịp 2 (+400ms): quét nốt phần driver/allocator hoàn trả muộn để đưa RSS về mức nền.
     fn schedule_post_close_reclaim(&mut self, cx: &mut Context<Self>) {
         self.close_reclaim_seq = self.close_reclaim_seq.wrapping_add(1);
@@ -211,106 +198,7 @@ impl LightboxView {
         .detach();
     }
 
-    fn stop_video(&mut self) {
-        self.video_player.stop();
-        self.video_url.clear();
-        self.video_fullscreen = false;
-    }
-
-    fn start_video_for_url(&mut self, url: String, cx: &mut Context<Self>) {
-        self.video_player.stop();
-        self.video_url = url.clone();
-        if url.trim().is_empty() {
-            return;
-        }
-        self.video_player.set_loading(true);
-        self.ensure_video_tick(cx);
-
-        let hint = m::file_name_hint("video", "", &url);
-        let url_check = url.clone();
-        cx.spawn(async move |this, cx| {
-            let local_res = if PathBuf::from(&url).is_file() {
-                Ok(PathBuf::from(&url))
-            } else {
-                spawn_bg(async move { api::save_media(&url, &hint).await })
-                    .await
-                    .unwrap_or_else(|e| Err(e.to_string()))
-                    .map(PathBuf::from)
-            };
-            // Dò thông số video (`ffprobe`) trên luồng nền thay vì chặn luồng UI GPUI.
-            let probed_res = match local_res {
-                Ok(path) => {
-                    let path_probe = path.clone();
-                    let probe = spawn_bg(async move {
-                        tokio::task::spawn_blocking(move || probe_video(&path_probe))
-                            .await
-                            .unwrap_or_default()
-                    })
-                    .await
-                    .unwrap_or_default();
-                    Ok((path, probe))
-                }
-                Err(err) => Err(err),
-            };
-            let _ = this.update(cx, |view, cx| {
-                if view.video_url != url_check {
-                    return;
-                }
-                match probed_res {
-                    Ok((path, probe)) => {
-                        view.video_player.open_file_probed(path, probe, 0.0);
-                        view.ensure_video_tick(cx);
-                    }
-                    Err(err) => {
-                        view.video_player.set_error(err);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn ensure_video_tick(&mut self, cx: &mut Context<Self>) {
-        if self.video_tick_running {
-            return;
-        }
-        self.video_tick_running = true;
-        cx.spawn(async move |this, cx| {
-            let mut last_state = VideoTickState::default();
-            let mut sleep_ms = 30u64;
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(sleep_ms))
-                    .await;
-                let next_step = this
-                    .update(cx, |view, cx| {
-                        if view.video_url.is_empty() {
-                            view.video_tick_running = false;
-                            return None;
-                        }
-                        let st = view.video_player.tick_state();
-                        if st != last_state {
-                            last_state = st;
-                            cx.notify();
-                        }
-                        // Khi tạm dừng hoặc đã kết thúc, hạ tần suất kiểm tra xuống ~6Hz (~0% CPU).
-                        let next_ms = if st.playing || st.loading { 30 } else { 150 };
-                        Some(next_ms)
-                    })
-                    .ok()
-                    .flatten();
-                match next_step {
-                    Some(ms) => sleep_ms = ms,
-                    None => break,
-                }
-            }
-        })
-        .detach();
-    }
-
     fn close(&mut self, cx: &mut Context<Self>) {
-        self.stop_video();
         self.zoom = 1.0;
         self.pan_x = 0.0;
         self.pan_y = 0.0;
@@ -439,36 +327,13 @@ impl LightboxView {
         }
     }
 
-    fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
         let ch = ev.keystroke.key_char.as_deref().unwrap_or("");
         match key {
             "escape" => {
                 cx.stop_propagation();
-                if self.video_fullscreen {
-                    self.video_fullscreen = false;
-                    if window.is_fullscreen() {
-                        window.toggle_fullscreen();
-                    }
-                    cx.notify();
-                } else {
-                    self.close(cx);
-                }
-            }
-            "f" | "F" => {
-                if !self.video_url.is_empty() {
-                    cx.stop_propagation();
-                    self.video_fullscreen = !self.video_fullscreen;
-                    window.toggle_fullscreen();
-                    cx.notify();
-                }
-            }
-            "space" => {
-                if !self.video_url.is_empty() {
-                    cx.stop_propagation();
-                    self.video_player.toggle_play();
-                    cx.notify();
-                }
+                self.close(cx);
             }
             "left" => {
                 cx.stop_propagation();
@@ -614,7 +479,7 @@ impl Render for LightboxView {
             window.focus(&self.focus_handle, cx);
         }
 
-        // Reset zoom/pan khi chuyển sang ảnh/video khác + tự phát video trực tiếp + prefetch lân cận.
+        // Reset zoom/pan khi chuyển sang ảnh/video khác + prefetch lân cận.
         let slide_key = format!("{}:{}:{}", index, item.video, item.url);
         if self.last_slide_key != slide_key {
             self.last_slide_key = slide_key.clone();
@@ -623,11 +488,6 @@ impl Render for LightboxView {
             self.pan_x = 0.0;
             self.pan_y = 0.0;
             self.pan_drag = None;
-            if item.video {
-                self.start_video_for_url(item.url.clone(), cx);
-            } else {
-                self.stop_video();
-            }
             let _ = media_cache::flush_dropped_images_in_window(window, cx);
             self.prefetch_neighbors(cx);
         }
@@ -645,21 +505,10 @@ impl Render for LightboxView {
         let vp = window.viewport_size();
         let vw = f32::from(vp.width).max(640.0);
         let vh = f32::from(vp.height).max(480.0);
-        let vid_fs = is_video && self.video_fullscreen;
-        let top_bar_h = if vid_fs { 0.0_f32 } else { 56.0_f32 };
-        let strip_h = if vid_fs {
-            0.0_f32
-        } else if multi {
-            84.0_f32
-        } else {
-            20.0_f32
-        };
-        let stage_w = if vid_fs { vw } else { (vw - 128.0).max(320.0) };
-        let stage_h = if vid_fs {
-            vh
-        } else {
-            (vh - top_bar_h - strip_h - 24.0).max(240.0)
-        };
+        let top_bar_h = 56.0_f32;
+        let strip_h = if multi { 84.0_f32 } else { 20.0_f32 };
+        let stage_w = (vw - 128.0).max(320.0);
+        let stage_h = (vh - top_bar_h - strip_h - 24.0).max(240.0);
 
         // --- Thanh công cụ trên ---
         let mut tools = div()
@@ -865,67 +714,42 @@ impl Render for LightboxView {
             )
             .child(tools);
 
-        // --- Sân khấu chính (Ảnh hoặc Trình phát Video trực tiếp đa nền tảng) ---
+        // --- Sân khấu chính: Ảnh, hoặc Video (ảnh bìa + nút Phát; KHÔNG phát trong ứng dụng) ---
         let stage_inner: AnyElement = if is_video {
-            let snap = self.video_player.snapshot();
-            let poster_img = if snap.frame.is_none() && !thumb.is_empty() {
+            let poster_img = if !thumb.is_empty() {
                 request_lb_image(&self.store, &thumb, 960, 0, cx)
             } else {
                 None
             };
-            let avail_w = if vid_fs {
-                (vw - 16.0).max(360.0)
-            } else {
-                (vw - 88.0).max(360.0)
-            };
-            let avail_h = if vid_fs {
-                (vh - 68.0).max(240.0)
-            } else {
-                (vh - top_bar_h - strip_h - 76.0).max(260.0)
-            };
-            // Tính khung hình vừa khít tỷ lệ thật của video để phóng to tối đa theo màn xem
-            // (cả video ngang 16:9 lẫn video dọc 9:16), không bó hẹp 1080×680 như trước.
-            let (vid_w, vid_h) = if snap.width > 0 && snap.height > 0 {
-                let fw = snap.width as f32;
-                let fh = snap.height as f32;
-                let scale = (avail_w / fw).min(avail_h / fh);
-                (
-                    (fw * scale).round().clamp(220.0, avail_w),
-                    (fh * scale).round().clamp(220.0, avail_h),
-                )
-            } else {
-                (avail_w, avail_h)
-            };
-            let progress = if snap.duration > 0.0 {
-                (snap.position / snap.duration).clamp(0.0, 1.0) as f32
-            } else {
-                0.0
+            let avail_w = (vw - 88.0).max(360.0);
+            let avail_h = (vh - top_bar_h - strip_h - 76.0).max(260.0);
+            // Khung vừa khít tỷ lệ ảnh bìa (video ngang 16:9 lẫn dọc 9:16); chưa có ảnh bìa thì khung mặc định.
+            let (vid_w, vid_h) = match poster_img.as_ref() {
+                Some(p) => {
+                    let sz = p.size(0);
+                    let fw = (sz.width.0 as f32).max(1.0);
+                    let fh = (sz.height.0 as f32).max(1.0);
+                    let scale = (avail_w / fw).min(avail_h / fh);
+                    (
+                        (fw * scale).round().clamp(220.0, avail_w),
+                        (fh * scale).round().clamp(220.0, avail_h),
+                    )
+                }
+                None => (avail_w.min(640.0), avail_h.min(360.0)),
             };
 
-            let view_toggle = cx.entity().clone();
-            let view_btn_play = cx.entity().clone();
-            let view_mute = cx.entity().clone();
-            let view_fs = cx.entity().clone();
-            let view_seek_back = cx.entity().clone();
-            let view_seek_fwd = cx.entity().clone();
-            let url_browser = url.clone();
             let st_sys = self.store.clone();
             let url_sys = url.clone();
-            let cur_pos = snap.position;
-            let total_dur = snap.duration;
-
-            let display_frame = snap.frame.or(poster_img);
-            let vid_radius = if vid_fs { 0.0 } else { 12.0 };
             let mut canvas = div()
                 .id("lb-video-canvas")
                 .relative()
                 .w(px(vid_w))
                 .h(px(vid_h))
-                .rounded(px(vid_radius))
+                .rounded(px(12.0))
                 .overflow_hidden()
                 .bg(hex(0x06090f))
                 .border_1()
-                .border_color(hexa(0xffffff, if vid_fs { 0.0 } else { 0.14 }))
+                .border_color(hexa(0xffffff, 0.14))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -933,17 +757,23 @@ impl Render for LightboxView {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    view_toggle.update(cx, |this, cx| {
-                        this.video_player.toggle_play();
-                        cx.notify();
-                    });
+                    // Tải về (nếu chưa có) rồi mở bằng trình phát video mặc định của hệ điều hành.
+                    let name = m::file_name_hint("video", "", &url_sys);
+                    chat_actions::open_or_download_file(
+                        st_sys.clone(),
+                        url_sys.clone(),
+                        name,
+                        String::new(),
+                        true,
+                        cx,
+                    );
                 });
 
-            if let Some(arc_img) = display_frame {
+            if let Some(arc_img) = poster_img {
                 canvas = canvas.child(
                     img(ImageSource::Render(arc_img))
                         .size_full()
-                        .rounded(px(vid_radius))
+                        .rounded(px(12.0))
                         .object_fit(ObjectFit::Contain),
                 );
             } else {
@@ -958,344 +788,25 @@ impl Render for LightboxView {
                             div()
                                 .text_size(px(13.0))
                                 .text_color(hex(0xbcc7d9))
-                                .child(if snap.loading {
-                                    t(lang, "Đang tải video…", "Loading video…")
-                                } else {
-                                    t(lang, "Video đính kèm", "Video attachment")
-                                }),
+                                .child(t(lang, "Video đính kèm", "Video attachment")),
                         ),
                 );
             }
 
-            // Lớp phủ Play / Loading / Lỗi ngay giữa khung video
-            if let Some(err) = snap.error.as_ref() {
-                canvas = canvas.child(
-                    div()
-                        .absolute()
-                        .px(px(16.0))
-                        .py(px(10.0))
-                        .rounded(px(10.0))
-                        .bg(hexa(0x080c14, 0.86))
-                        .border_1()
-                        .border_color(hexa(0xf05d67, 0.45))
-                        .text_size(px(12.5))
-                        .text_color(hex(0xffb8be))
-                        .child(err.clone()),
-                );
-            } else if snap.loading {
-                canvas = canvas.child(
-                    div()
-                        .absolute()
-                        .px(px(14.0))
-                        .py(px(7.0))
-                        .rounded_full()
-                        .bg(hexa(0x080c14, 0.78))
-                        .border_1()
-                        .border_color(hexa(0xffffff, 0.16))
-                        .text_size(px(12.0))
-                        .text_color(hex(0xeef3fb))
-                        .child(t(lang, "Đang tải & giải mã video…", "Buffering video…")),
-                );
-            } else if !snap.playing {
-                canvas = canvas.child(
-                    div()
-                        .absolute()
-                        .size(px(64.0))
-                        .rounded_full()
-                        .bg(hexa(0x000000, 0.62))
-                        .border_2()
-                        .border_color(hexa(0xffffff, 0.82))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon(
-                            if snap.ended {
-                                IconKind::Refresh
-                            } else {
-                                IconKind::Play
-                            },
-                            28.0,
-                            hex(0xffffff),
-                        )),
-                );
-            }
-
-            // Thanh điều khiển trực tiếp (Play/Pause · -5s/+5s · Thanh tiến trình tua được · Thời lượng · Mute · Phóng to · Tải · Mở ngoài)
-            let bar_w = if vid_fs {
-                (avail_w * 0.92).clamp(420.0, 980.0)
-            } else {
-                avail_w.min(860.0).max(420.0).min(avail_w)
-            };
-            let mut seek_segments = div()
-                .flex_1()
-                .h(px(22.0))
-                .flex()
-                .items_center()
-                .relative();
-            // Chia 24 vùng bấm nhanh trên thanh tiến trình để tua chính xác bằng 1 click mà không cần đo toạ độ tuyệt đối
-            let mut hit_row = div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .flex()
-                .items_center();
-            for step_i in 0..24usize {
-                let view_sk = cx.entity().clone();
-                let frac = (step_i as f64 + 0.5) / 24.0;
-                hit_row = hit_row.child(
-                    div()
-                        .id(SharedString::from(format!("lb-vseek-{step_i}")))
-                        .flex_1()
-                        .h_full()
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            if total_dur > 0.0 {
-                                view_sk.update(cx, |this, cx| {
-                                    this.video_player.seek(total_dur * frac);
-                                    cx.notify();
-                                });
-                            }
-                        }),
-                );
-            }
-            seek_segments = seek_segments
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(5.0))
-                        .rounded_full()
-                        .bg(hexa(0xffffff, 0.22))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(progress))
-                                .rounded_full()
-                                .bg(pal.accent),
-                        ),
-                )
-                .child(hit_row);
-
-            let time_txt = if total_dur > 0.0 {
-                format!(
-                    "{} / {}",
-                    fmt_video_time(cur_pos),
-                    fmt_video_time(total_dur)
-                )
-            } else {
-                fmt_video_time(cur_pos)
-            };
-
-            let ctrl_bar = div()
-                .id("lb-video-ctrl-bar")
-                .w(px(bar_w))
-                .px(px(12.0))
-                .py(px(8.0))
-                .rounded(px(12.0))
-                .bg(hexa(0x0b101b, 0.88))
-                .border_1()
-                .border_color(hexa(0xffffff, 0.14))
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .id("lb-vplay-btn")
-                        .size(px(32.0))
-                        .rounded_full()
-                        .bg(pal.accent)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(pal.accent2))
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            view_btn_play.update(cx, |this, cx| {
-                                this.video_player.toggle_play();
-                                cx.notify();
-                            });
-                        })
-                        .child(icon(
-                            if snap.playing {
-                                IconKind::Pause
-                            } else if snap.ended {
-                                IconKind::Refresh
-                            } else {
-                                IconKind::Play
-                            },
-                            15.0,
-                            pal.accent_ink,
-                        )),
-                )
-                .child(
-                    div()
-                        .id("lb-vback-5s")
-                        .px(px(7.0))
-                        .py(px(4.0))
-                        .rounded(px(7.0))
-                        .bg(hexa(0xffffff, 0.08))
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(hex(0xdbe6f6))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(hexa(0xffffff, 0.16)))
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            view_seek_back.update(cx, |this, cx| {
-                                this.video_player.seek((cur_pos - 5.0).max(0.0));
-                                cx.notify();
-                            });
-                        })
-                        .child("-5s"),
-                )
-                .child(
-                    div()
-                        .id("lb-vfwd-5s")
-                        .px(px(7.0))
-                        .py(px(4.0))
-                        .rounded(px(7.0))
-                        .bg(hexa(0xffffff, 0.08))
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(hex(0xdbe6f6))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(hexa(0xffffff, 0.16)))
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            view_seek_fwd.update(cx, |this, cx| {
-                                this.video_player.seek(cur_pos + 5.0);
-                                cx.notify();
-                            });
-                        })
-                        .child("+5s"),
-                )
-                .child(seek_segments)
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(hex(0xcbd5e1))
-                        .whitespace_nowrap()
-                        .child(time_txt),
-                )
-                .child(
-                    div()
-                        .id("lb-vmute-btn")
-                        .size(px(30.0))
-                        .rounded(px(8.0))
-                        .bg(hexa(0xffffff, 0.08))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(hexa(0xffffff, 0.18)))
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            view_mute.update(cx, |this, cx| {
-                                this.video_player.toggle_mute();
-                                cx.notify();
-                            });
-                        })
-                        .child(icon(
-                            if snap.muted {
-                                IconKind::VolumeOff
-                            } else {
-                                IconKind::Volume
-                            },
-                            15.0,
-                            hex(0xeef3fb),
-                        )),
-                )
-                .child(
-                    div()
-                        .id("lb-vfullscreen-btn")
-                        .size(px(30.0))
-                        .rounded(px(8.0))
-                        .bg(if vid_fs {
-                            pal.accent_soft
-                        } else {
-                            hexa(0xffffff, 0.08)
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(hexa(0xffffff, 0.18)))
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(if vid_fs {
-                                t(lang, "Thu nhỏ video (F / Esc)", "Exit fullscreen (F / Esc)")
-                            } else {
-                                t(lang, "Phóng to toàn màn hình (F)", "Fullscreen (F)")
-                            })
-                            .build(window, cx)
-                        })
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            view_fs.update(cx, |this, cx| {
-                                this.video_fullscreen = !this.video_fullscreen;
-                                window.toggle_fullscreen();
-                                cx.notify();
-                            });
-                        })
-                        .child(icon(
-                            if vid_fs {
-                                IconKind::Minimize
-                            } else {
-                                IconKind::Maximize
-                            },
-                            15.0,
-                            hex(0xeef3fb),
-                        )),
-                )
-                .child(
-                    div()
-                        .id("lb-video-open-sys")
-                        .size(px(30.0))
-                        .rounded(px(8.0))
-                        .bg(hexa(0xffffff, 0.08))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(hexa(0xffffff, 0.18)))
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            let name = m::file_name_hint("video", "", &url_sys);
-                            chat_actions::open_or_download_file(
-                                st_sys.clone(),
-                                url_sys.clone(),
-                                name,
-                                String::new(),
-                                true,
-                                cx,
-                            );
-                        })
-                        .child(icon(IconKind::Download, 14.0, hex(0xeef3fb))),
-                )
-                .child(
-                    div()
-                        .id("lb-video-open-ext")
-                        .size(px(30.0))
-                        .rounded(px(8.0))
-                        .bg(hexa(0xffffff, 0.08))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(hexa(0xffffff, 0.18)))
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            crate::app::open_external(&url_browser);
-                        })
-                        .child(icon(IconKind::ExternalLink, 14.0, hex(0xeef3fb))),
-                );
+            // Nút Phát nằm giữa khung (bấm cả khung đều có tác dụng).
+            canvas = canvas.child(
+                div()
+                    .absolute()
+                    .size(px(64.0))
+                    .rounded_full()
+                    .bg(hexa(0x000000, 0.62))
+                    .border_2()
+                    .border_color(hexa(0xffffff, 0.82))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(IconKind::Play, 28.0, hex(0xffffff))),
+            );
 
             div()
                 .id("lb-video-stage")
@@ -1307,7 +818,16 @@ impl Render for LightboxView {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(canvas)
-                .child(ctrl_bar)
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(hex(0xbcc7d9))
+                        .child(t(
+                            lang,
+                            "Bấm để tải về và mở bằng trình phát video của hệ thống",
+                            "Click to download and open in your system video player",
+                        )),
+                )
                 .into_any_element()
         } else {
             // Tải bản gốc 100% độ phân giải (`width = 0` → bucket `#orig`, KHÔNG downscale).
@@ -1564,7 +1084,7 @@ impl Render for LightboxView {
                     }
                 }),
             )
-            .on_click(cx.listener(|this, ev: &gpui::ClickEvent, window, cx| {
+            .on_click(cx.listener(|this, ev: &gpui::ClickEvent, _window, cx| {
                 cx.stop_propagation();
                 let down_pos = this.backdrop_down_pos.take();
                 let is_clean_backdrop_click = down_pos.is_some_and(|(x0, y0)| {
@@ -1575,13 +1095,7 @@ impl Render for LightboxView {
                 if !is_clean_backdrop_click {
                     return;
                 }
-                if this.video_fullscreen {
-                    this.video_fullscreen = false;
-                    if window.is_fullscreen() {
-                        window.toggle_fullscreen();
-                    }
-                    cx.notify();
-                } else if this.zoom <= 1.01 {
+                if this.zoom <= 1.01 {
                     this.close(cx);
                 }
             }))
@@ -1598,7 +1112,7 @@ impl Render for LightboxView {
             .justify_center()
             .child(stage);
 
-        if multi && !vid_fs {
+        if multi {
             let can_prev = index > 0;
             let can_next = index + 1 < total;
             let view_prev = cx.entity().clone();
@@ -1658,10 +1172,8 @@ impl Render for LightboxView {
         }
 
         // --- Thanh cảm xúc dùng chung (pill tổng số + nút thả nhanh + mở popup chung đồng bộ realtime) ---
-        // Dùng chỉ mục đệm O(1) theo `slide_key` để tránh quét tuyến tính `s.messages` 30 lần/giây khi phát video.
-        let matched_msg: Option<(usize, api::Message)> = if vid_fs {
-            None
-        } else {
+        // Dùng chỉ mục đệm O(1) theo `slide_key` để tránh quét tuyến tính `s.messages` ở mỗi lần vẽ lại.
+        let matched_msg: Option<(usize, api::Message)> = {
             let matches_item = |msg: &api::Message| -> bool {
                 if (!item.msg_id.is_empty() && msg.id == item.msg_id)
                     || (!item.cli_id.is_empty() && msg.cli_id == item.cli_id)
@@ -1712,83 +1224,81 @@ impl Render for LightboxView {
             resolved_idx.and_then(|i| s.messages.get(i).map(|msg| (i, msg.clone())))
         };
 
-        if !vid_fs {
-            if let Some((msg_idx, msg)) = matched_msg {
-                let lb_pal = palette("dark");
-                let can_react = crate::reaction::can_send_reaction(&msg);
-                let pills_opt =
-                    rx_ui::render_reaction_pills(&self.store, msg_idx, &msg, true, lb_pal, cx);
-                let bursts_opt = rx_ui::render_heart_bursts(&self.store, &msg, lb_pal, cx);
+        if let Some((msg_idx, msg)) = matched_msg {
+            let lb_pal = palette("dark");
+            let can_react = crate::reaction::can_send_reaction(&msg);
+            let pills_opt =
+                rx_ui::render_reaction_pills(&self.store, msg_idx, &msg, true, lb_pal, cx);
+            let bursts_opt = rx_ui::render_heart_bursts(&self.store, &msg, lb_pal, cx);
 
-                if pills_opt.is_some() || can_react {
-                    let st_pick = self.store.clone();
-                    let mut rx_dock = div()
-                        .id("lb-react-dock")
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .rounded_full()
-                        .bg(hexa(0x0b1220, 0.78))
-                        .border_1()
-                        .border_color(hexa(0xffffff, 0.16))
-                        .shadow_lg()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, _, cx| cx.stop_propagation());
+            if pills_opt.is_some() || can_react {
+                let st_pick = self.store.clone();
+                let mut rx_dock = div()
+                    .id("lb-react-dock")
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded_full()
+                    .bg(hexa(0x0b1220, 0.78))
+                    .border_1()
+                    .border_color(hexa(0xffffff, 0.16))
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, _, cx| cx.stop_propagation());
 
-                    if let Some((pills_el, _)) = pills_opt {
-                        rx_dock = rx_dock.child(pills_el);
-                    }
-                    if can_react {
-                        rx_dock = rx_dock.child(
-                            div()
-                                .id(SharedString::from(format!("lb-react-more-{msg_idx}")))
-                                .size(px(26.0))
-                                .rounded_full()
-                                .bg(hexa(0xffffff, 0.10))
-                                .border_1()
-                                .border_color(hexa(0xffffff, 0.16))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(hexa(0xffffff, 0.22)))
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(t(lang, "Chọn cảm xúc", "Choose reaction"))
-                                        .build(window, cx)
-                                })
-                                .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
-                                    cx.stop_propagation();
-                                    let x = f32::from(ev.position.x) as f64;
-                                    let y = f32::from(ev.position.y) as f64;
-                                    st_pick.update(cx, |s, cx| {
-                                        let same = s.react_for == Some(msg_idx);
-                                        s.close_popovers();
-                                        if !same {
-                                            s.react_at = (x, y);
-                                            s.react_for = Some(msg_idx);
-                                            s.react_more_open = false;
-                                        }
-                                        cx.notify();
-                                    });
-                                })
-                                .child(icon(IconKind::Smile, 14.5, hex(0xe2e8f0))),
-                        );
-                    }
-                    if let Some(bursts) = bursts_opt {
-                        rx_dock = rx_dock.child(bursts);
-                    }
-
-                    stage_wrap = stage_wrap.child(
+                if let Some((pills_el, _)) = pills_opt {
+                    rx_dock = rx_dock.child(pills_el);
+                }
+                if can_react {
+                    rx_dock = rx_dock.child(
                         div()
-                            .absolute()
-                            .right(px(20.0))
-                            .bottom(px(14.0))
-                            .child(rx_dock),
+                            .id(SharedString::from(format!("lb-react-more-{msg_idx}")))
+                            .size(px(26.0))
+                            .rounded_full()
+                            .bg(hexa(0xffffff, 0.10))
+                            .border_1()
+                            .border_color(hexa(0xffffff, 0.16))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(hexa(0xffffff, 0.22)))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(t(lang, "Chọn cảm xúc", "Choose reaction"))
+                                    .build(window, cx)
+                            })
+                            .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+                                cx.stop_propagation();
+                                let x = f32::from(ev.position.x) as f64;
+                                let y = f32::from(ev.position.y) as f64;
+                                st_pick.update(cx, |s, cx| {
+                                    let same = s.react_for == Some(msg_idx);
+                                    s.close_popovers();
+                                    if !same {
+                                        s.react_at = (x, y);
+                                        s.react_for = Some(msg_idx);
+                                        s.react_more_open = false;
+                                    }
+                                    cx.notify();
+                                });
+                            })
+                            .child(icon(IconKind::Smile, 14.5, hex(0xe2e8f0))),
                     );
                 }
+                if let Some(bursts) = bursts_opt {
+                    rx_dock = rx_dock.child(bursts);
+                }
+
+                stage_wrap = stage_wrap.child(
+                    div()
+                        .absolute()
+                        .right(px(20.0))
+                        .bottom(px(14.0))
+                        .child(rx_dock),
+                );
             }
         }
 
@@ -1825,22 +1335,14 @@ impl Render for LightboxView {
                     }
                 }),
             )
-            .on_click(cx.listener(|this, _, window, cx| {
+            .on_click(cx.listener(|this, _, _window, cx| {
                 cx.stop_propagation();
-                if this.video_fullscreen {
-                    this.video_fullscreen = false;
-                    if window.is_fullscreen() {
-                        window.toggle_fullscreen();
-                    }
-                    cx.notify();
-                } else {
-                    this.close(cx);
-                }
+                this.close(cx);
             }))
-            .when(!vid_fs, |el| el.child(top_bar))
+            .child(top_bar)
             .child(stage_wrap);
 
-        if multi && !vid_fs {
+        if multi {
             let (win_start, win_end) = filmstrip_window(total, index, FILMSTRIP_WINDOW);
             let hidden_left = win_start;
             let hidden_right = total.saturating_sub(win_end);

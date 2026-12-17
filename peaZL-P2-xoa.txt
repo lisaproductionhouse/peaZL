@@ -1,0 +1,42 @@
+peaZL P2 - DANH SÁCH TỆP CẦN XÓA
+================================
+
+peaZL-P2-files.zip chỉ chứa tệp SỬA (30 tệp, không có tệp mới). Phần xóa nằm ở đây.
+Chạy trong PowerShell, ở thư mục gốc repo (cạnh Cargo.toml):
+
+git rm -r -q --ignore-unmatch `
+  crates/zalo-media `
+  crates/zalo-core/src/call `
+  crates/zalo-app/src/call.rs `
+  crates/zalo-app/src/call_debug.rs `
+  crates/zalo-app/src/call_engine.rs `
+  crates/zalo-app/src/call_video.rs `
+  crates/zalo-app/src/group_call.rs `
+  crates/zalo-app/src/group_engine.rs `
+  crates/zalo-app/src/group_media.rs `
+  crates/zalo-app/src/group_video_stats.bin `
+  crates/zalo-app/src/screen_portal.rs `
+  crates/zalo-app/src/video_decode.rs `
+  src/app/call_actions.rs `
+  src/app/video_player.rs `
+  src/system/voice.rs `
+  src/ui/active_call_window.rs `
+  src/ui/call.rs `
+  src/ui/call_window.rs `
+  src/ui/features.rs
+
+Sau đó giải nén zip đè lên repo:
+
+Expand-Archive -Path .\peaZL-P2-files.zip -DestinationPath . -Force
+
+Rồi kiểm tra và commit:
+
+git add -A
+git status
+git commit -m "P2: gỡ gọi thoại/video/chia sẻ màn hình, tin thoại, phát video; xóa zalo-media"
+
+Nếu không dùng git, hãy xóa tay đúng các đường dẫn ở trên (hai thư mục crates/zalo-media và
+crates/zalo-core/src/call xóa cả thư mục).
+
+KHÔNG đụng tới thư mục assets/ của bạn. Sau P2, mã không còn tham chiếu 11 tệp
+assets/sounds/ringtone-*.mp3; chúng nằm yên cũng không hại, xóa lúc nào cũng được.

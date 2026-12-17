@@ -128,11 +128,6 @@ async fn run(core: Arc<AppCore>, generation: u64) {
                 Ok(mut conn) => {
                     connected_in_round = true;
                     eprintln!("[live] WS đã kết nối");
-                    // Làm ấm `short_uid` sớm để cuộc gọi 1-1 / nhóm đầu tiên không bao giờ bị our_short=0.
-                    let core_uid = core.clone();
-                    tokio::spawn(async move {
-                        let _ = crate::call_engine::resolve_own_short_uid(&core_uid).await;
-                    });
                     let is_reconnect = had_prior_disconnect || consecutive_failures > 0;
                     let outcome = session_loop(
                         &core,
@@ -337,8 +332,6 @@ async fn session_loop(
                         }
                         dispatch_chat(core, me_uid, &v);
                         crate::sync::handle_ws_event(core, &v);
-                        crate::call_engine::handle_ws_event(core, &v);
-                        crate::group_engine::handle_ws_event(core, &v);
                     }
                     Ok(WsPoll::Closed) => {
                         eprintln!("[live] WS đóng kết nối -> sẽ tự kết nối lại");

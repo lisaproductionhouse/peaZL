@@ -2,20 +2,17 @@
 name = "zalo-core"
 version = "0.1.0"
 edition = "2021"
-description = "Core protocol, cryptography, WebSocket, sync-v2, and VoIP transport primitives for Zalux."
+description = "Core protocol, cryptography, WebSocket and sync-v2 primitives for Zalux."
 license = "GPL-3.0-only"
 
 [dependencies]
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 aes-gcm = "0.10"
-ctr = "0.9"
 chacha20poly1305 = "0.10"
 curve25519-dalek = "4"
 hkdf = "0.12"
-hmac = "0.12"
 rand_chacha = "0.3"
-sha1 = "0.10"
 sha2 = "0.10"
 md5 = "0.7"
 base64 = "0.22"
@@ -37,4 +34,3 @@ zstd = "0.13"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
-zalo-media = { path = "../zalo-media" }

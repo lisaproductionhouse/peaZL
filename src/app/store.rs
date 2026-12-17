@@ -89,10 +89,8 @@ pub struct AppStore {
     pub group_popup_open: bool,
     pub group_popup_settings: bool,
     pub group_popup_members: bool,
-    pub group_call_invite_open: bool,
     /// Hộp thoại "Gửi danh thiếp" đang mở.
     pub send_card_open: bool,
-    pub group_call_pick_open: bool,
     pub poll_detail_edit: bool,
     pub info_tab: usize,
     pub media: api::Media,
@@ -170,8 +168,6 @@ pub struct AppStore {
     pub sync_progress: SyncProgress,
     pub chat_menu: bool,
     pub pinned_index: usize,
-    pub call_state: Option<CallUi>,
-    pub group_call: Option<GroupUi>,
     pub emoji_entries: Vec<api::EmojiEntry>,
     pub lightbox: Option<LightboxState>,
     pub media_rot: HashMap<String, u32>,
@@ -256,10 +252,7 @@ pub struct AppStore {
     pub forward_batch: Option<Vec<usize>>,
     pub msg_preview_modal: Option<MsgPreviewModalState>,
 
-    // --- Trạng thái phát âm thanh Voice & Trình xem hồ sơ ---
-    pub playing_voice_url: Option<String>,
-    pub playing_voice_started_at: Option<std::time::Instant>,
-    pub playing_voice_request: u64,
+    // --- Trình xem hồ sơ ---
     pub profile_modal_open: bool,
     pub global_msg_search_hits: Vec<(String, api::Message)>,
     pub global_msg_search_limit: usize,
@@ -358,9 +351,7 @@ impl AppStore {
             group_popup_open: false,
             group_popup_settings: false,
             group_popup_members: false,
-            group_call_invite_open: false,
             send_card_open: false,
-            group_call_pick_open: false,
             poll_detail_edit: false,
             info_tab: 0,
             media: api::Media::default(),
@@ -429,8 +420,6 @@ impl AppStore {
             sync_progress: SyncProgress::default(),
             chat_menu: false,
             pinned_index: 0,
-            call_state: None,
-            group_call: None,
             emoji_entries: Vec::new(),
             lightbox: None,
             media_rot: HashMap::new(),
@@ -507,9 +496,6 @@ impl AppStore {
             selected_msgs: Vec::new(),
             forward_batch: None,
             msg_preview_modal: None,
-            playing_voice_url: None,
-            playing_voice_started_at: None,
-            playing_voice_request: 0,
             profile_modal_open: false,
             global_msg_search_hits: Vec::new(),
             global_msg_search_limit: 20,
@@ -967,8 +953,6 @@ impl AppStore {
         self.reply_to = None;
 
         self.chat_menu = false;
-        self.call_state = None;
-        self.group_call = None;
         self.msg_menu = None;
         self.menu_more = false;
         self.thread_menu = None;
@@ -1011,9 +995,7 @@ impl AppStore {
         self.group_popup_open = false;
         self.group_popup_settings = false;
         self.group_popup_members = false;
-        self.group_call_invite_open = false;
         self.send_card_open = false;
-        self.group_call_pick_open = false;
         self.add_to_group_for = None;
         self.confirm_thread_act = None;
         self.hide_conv_for = None;
@@ -1074,9 +1056,6 @@ impl AppStore {
         self.forward_search.clear();
         self.saved_files.clear();
         self.downloading_files.clear();
-        self.playing_voice_url = None;
-        self.playing_voice_started_at = None;
-        self.playing_voice_request = self.playing_voice_request.wrapping_add(1);
     }
 
     pub fn lang(&self) -> Lang {
@@ -1369,9 +1348,7 @@ impl AppStore {
         self.group_popup_open = false;
         self.group_popup_settings = false;
         self.group_popup_members = false;
-        self.group_call_invite_open = false;
         self.send_card_open = false;
-        self.group_call_pick_open = false;
         self.create_group_open = false;
         self.invite_group_open = false;
         self.poll_modal_open = false;
@@ -1411,62 +1388,6 @@ impl AppStore {
             });
         })
         .detach();
-    }
-
-    pub fn emit_incoming_call_window(&mut self, cx: &mut Context<Self>) {
-        let popup = if let Some(c) = self.call_state.as_ref().filter(|c| c.state == "incoming") {
-            let quick_replies = if self.shell_settings.quick_reply_enabled {
-                self.shell_settings.quick_replies.clone()
-            } else {
-                Vec::new()
-            };
-            Some(IncomingPopupState {
-                call_id: c.call_id.to_string(),
-                peer_uid: c.peer_uid.clone(),
-                name: c.name.clone(),
-                avatar: c.avatar.clone(),
-                video: c.video,
-                is_group: false,
-                quick_replies,
-            })
-        } else if let Some(g) = self.group_call.as_ref().filter(|g| g.incoming()) {
-            let quick_replies = if self.shell_settings.quick_reply_enabled {
-                self.shell_settings.quick_replies.clone()
-            } else {
-                Vec::new()
-            };
-            Some(IncomingPopupState {
-                call_id: g.call_id.clone(),
-                peer_uid: g.conv_id.clone(),
-                name: g.name.clone(),
-                avatar: g.avatar.clone(),
-                video: g.video,
-                is_group: true,
-                quick_replies,
-            })
-        } else {
-            None
-        };
-        cx.emit(AppEvent::SyncIncomingCallWindow(popup));
-    }
-
-    pub fn emit_active_call_window(&mut self, cx: &mut Context<Self>) {
-        let snap = if let Some(c) = self
-            .call_state
-            .as_ref()
-            .filter(|c| c.state != "incoming" && c.state != "incoming-ended")
-        {
-            ActiveCallSnapshot::OneToOne(c.clone())
-        } else if let Some(g) = self
-            .group_call
-            .as_ref()
-            .filter(|g| !g.incoming() && g.state != "incoming-ended")
-        {
-            ActiveCallSnapshot::Group(g.clone())
-        } else {
-            ActiveCallSnapshot::None
-        };
-        cx.emit(AppEvent::SyncActiveCallWindow(snap));
     }
 }
 

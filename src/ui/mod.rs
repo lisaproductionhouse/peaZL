@@ -1,14 +1,10 @@
-//! Root GPUI Shell và điều phối toàn bộ giao diện Zalux (3-pane + Login + Overlays + Cửa sổ cuộc gọi).
+//! Root GPUI Shell và điều phối toàn bộ giao diện Zalux (3-pane + Login + Overlays).
 
-pub mod active_call_window;
 pub mod bubbles;
-pub mod call;
-pub mod call_window;
 pub mod chat;
 pub mod common;
 pub mod composer;
 pub mod contacts;
-pub mod features;
 pub mod icons;
 pub mod info;
 pub mod lightbox;
@@ -62,10 +58,7 @@ pub struct RootShell {
     contacts: Entity<contacts::ContactsPaneView>,
     create_group_modal: Entity<contacts::CreateGroupModalView>,
     invite_members_modal: Entity<contacts::InviteMembersModalView>,
-    group_call_pick_modal: Entity<call::GroupCallPickModalView>,
-    group_call_invite_modal: Entity<call::GroupCallInviteModalView>,
     send_card_modal: Entity<send_card_modal::SendCardModalView>,
-    call_pill: Entity<call::CallPillView>,
     profile_modal: Entity<profile::ProfileModalView>,
     settings_modal: Entity<settings::SettingsModalView>,
     storage_modal: Entity<storage_modal::StorageModalView>,
@@ -134,13 +127,8 @@ impl RootShell {
             cx.new(|cx| contacts::CreateGroupModalView::new(store.clone(), window, cx));
         let invite_members_modal =
             cx.new(|cx| contacts::InviteMembersModalView::new(store.clone(), window, cx));
-        let group_call_pick_modal =
-            cx.new(|cx| call::GroupCallPickModalView::new(store.clone(), window, cx));
-        let group_call_invite_modal =
-            cx.new(|cx| call::GroupCallInviteModalView::new(store.clone(), window, cx));
         let send_card_modal =
             cx.new(|cx| send_card_modal::SendCardModalView::new(store.clone(), window, cx));
-        let call_pill = cx.new(|cx| call::CallPillView::new(store.clone(), cx));
         let profile_modal = cx.new(|cx| profile::ProfileModalView::new(store.clone(), window, cx));
         let settings_modal =
             cx.new(|cx| settings::SettingsModalView::new(store.clone(), window, cx));
@@ -190,11 +178,7 @@ impl RootShell {
                 | AppEvent::ComposerSetDraft(_) => {
                     cx.notify();
                 }
-                AppEvent::FocusMainWindow
-                | AppEvent::QuitApp
-                | AppEvent::SyncIncomingCallWindow(_)
-                | AppEvent::SyncActiveCallWindow(_)
-                | AppEvent::FocusComposer => {}
+                AppEvent::FocusMainWindow | AppEvent::QuitApp | AppEvent::FocusComposer => {}
             },
         ));
 
@@ -276,10 +260,7 @@ impl RootShell {
             contacts,
             create_group_modal,
             invite_members_modal,
-            group_call_pick_modal,
-            group_call_invite_modal,
             send_card_modal,
-            call_pill,
             profile_modal,
             settings_modal,
             storage_modal,
@@ -745,11 +726,6 @@ impl RootShell {
             }
             crate::system::sound::stop_preview();
             let had_modal_or_popover = self.store.update(cx, |s, cx| {
-                if s.playing_voice_url.is_some() {
-                    s.playing_voice_url = None;
-                    s.playing_voice_started_at = None;
-                    cx.notify();
-                }
                 let any = s.lightbox.is_some()
                     || s.msg_menu.is_some()
                     || s.thread_menu.is_some()
@@ -784,8 +760,6 @@ impl RootShell {
                     || s.msg_detail.is_some()
                     || s.create_group_open
                     || s.invite_group_open
-                    || s.group_call_pick_open
-                    || s.group_call_invite_open
                     || s.send_card_open;
                 if any {
                     s.close_overlay_modals();
@@ -1244,7 +1218,7 @@ impl Render for RootShell {
             pending_liquid_cues, total_visible_unread, peek_bubbles, sidebar_reveal_mode, drop_w, drop_h, drop_full,
             drop_color_mode, cfg_drop_y_ratio, bubble_ttl_ms, bubble_timer_bar, sticker_open, toast, toast_error,
             person_card, group_popup_open, create_group_open, invite_group_open,
-            group_call_pick_open, group_call_invite_open, profile_modal_open,
+            profile_modal_open,
             settings_open, sync_open, storage_modal_open, contact_manager_open, lightbox_open,
             send_card_open, lang) = {
             let s = self.store.read(cx);
@@ -1281,8 +1255,6 @@ impl Render for RootShell {
                 s.group_popup_open,
                 s.create_group_open,
                 s.invite_group_open,
-                s.group_call_pick_open,
-                s.group_call_invite_open,
                 s.profile_modal_open,
                 s.settings_open,
                 s.sync_open,
@@ -1396,10 +1368,7 @@ impl Render for RootShell {
             .chat
             .update(cx, |v, cx| v.render_pane(composer_el, picker_el, window, cx));
 
-        let call_bar = call::render_call_bar(&self.store, window, cx);
-
-        let has_call_bar = call_bar.is_some();
-        let stage_h_f32 = (vh as f32 - if needs_csd { 34.0 } else { 0.0 } - if has_call_bar { 44.0 } else { 0.0 }).max(320.0);
+        let stage_h_f32 = (vh as f32 - if needs_csd { 34.0 } else { 0.0 }).max(320.0);
         self.last_stage_h = stage_h_f32;
         let effective_collapsed = is_compact || desktop_sidebar_collapsed;
         if !effective_collapsed && self.floating_slide_progress > 0.002 {
@@ -1457,10 +1426,6 @@ impl Render for RootShell {
 
         if needs_csd {
             root = root.child(render_csd_titlebar(&title, pal, window));
-        }
-
-        if let Some(bar) = call_bar {
-            root = root.child(bar);
         }
 
         // Bố cục chính thống nhất cho cả màn rộng & màn hẹp (#31):
@@ -2059,11 +2024,8 @@ impl Render for RootShell {
 
         root = root.child(body);
 
-        // --- Tab nổi cuộc gọi đang diễn ra neo mép phải khung chat (hover bung chi tiết, kéo lên/xuống) ---
-        root = root.child(self.call_pill.clone());
-
         // Lớp bắt chuột toàn cửa sổ trong lúc đang giữ/kéo giọt nước (nằm trên cùng của `root`,
-        // trên cả titlebar, scrim, drawer, sidebar, chat & call pill để kéo lên/xuống mượt ở mọi chế độ).
+        // trên cả titlebar, scrim, drawer, sidebar & chat để kéo lên/xuống mượt ở mọi chế độ).
         if self.droplet_dragging {
             let drag_capture = div()
                 .id("droplet-drag-capture")
@@ -2104,9 +2066,7 @@ impl Render for RootShell {
         // nằm DƯỚI mọi Context Menu và Modal toàn cục để không bao giờ đè lên Modal/Menu khác) ---
         {
             let sidebar_visible = nav_visually_open;
-            let top_px = (if needs_csd { 34.0 } else { 0.0 })
-                + (if has_call_bar { 42.0 } else { 0.0 })
-                + 90.0;
+            let top_px = (if needs_csd { 34.0 } else { 0.0 }) + 90.0;
             let left_px = 64.0 + 10.0;
             if sidebar_visible {
                 if let Some(ov) = sidebar::render_side_filter_overlay(
@@ -2173,12 +2133,6 @@ impl Render for RootShell {
         }
         if invite_group_open {
             root = root.child(self.invite_members_modal.clone());
-        }
-        if group_call_pick_open {
-            root = root.child(self.group_call_pick_modal.clone());
-        }
-        if group_call_invite_open {
-            root = root.child(self.group_call_invite_modal.clone());
         }
         if send_card_open {
             root = root.child(self.send_card_modal.clone());

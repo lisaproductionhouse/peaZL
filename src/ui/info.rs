@@ -24,7 +24,7 @@ use gpui_component::tooltip::Tooltip;
 use crate::api;
 use crate::app::{
     AppStore, LightboxItem, MsgPreviewModalState, ReminderDetailState, SideCtxMenu, SideCtxTarget,
-    SideMediaKind, call_actions, chat_actions, social_actions, spawn_bg, sync_actions,
+    SideMediaKind, chat_actions, social_actions, spawn_bg, sync_actions,
 };
 use crate::i18n::{Lang, t};
 use crate::ui::common::{
@@ -4411,119 +4411,39 @@ pub fn render_person_card(
                 social_actions::open_direct_chat(st_msg.clone(), uid_msg.clone(), cx);
             },
         );
-        if is_oa {
+        if is_oa || is_friend {
             scroll = scroll.child(div().w_full().flex().items_center().child(msg_btn));
         } else {
-            let st_vc = store.clone();
-            let uid_vc = person.uid.clone();
-            let nm_vc = display.clone();
-            let av_vc = avatar.clone();
-            let st_vid = store.clone();
-            let uid_vid = person.uid.clone();
-            let nm_vid = display.clone();
-            let av_vid = avatar.clone();
-            let voice_btn = card_icon_btn(
-                "pc-act-voice",
-                IconKind::Phone,
-                t(lang, "Gọi thoại", "Voice call"),
-                CardBtnStyle::Ghost,
+            // 2 nút: Nhắn tin + Kết bạn (peaZL không có nút gọi thoại/video)
+            let st_fr = store.clone();
+            let uid_fr = person.uid.clone();
+            let nm_fr = display.clone();
+            let add_btn = card_icon_btn(
+                "pc-act-addfr",
+                IconKind::UserPlus,
+                t(lang, "Kết bạn", "Add friend"),
+                CardBtnStyle::AccentSoft,
                 pal,
                 move |_, cx| {
-                    st_vc.update(cx, |s, cx| {
-                        s.person_card = None;
-                        cx.notify();
-                    });
-                    call_actions::start_call_with_peer(
-                        st_vc.clone(),
-                        uid_vc.clone(),
-                        nm_vc.clone(),
-                        av_vc.clone(),
-                        false,
+                    social_actions::send_friend_req_now(
+                        st_fr.clone(),
+                        uid_fr.clone(),
+                        nm_fr.clone(),
+                        t(lang, "Xin chào, mình muốn kết bạn!", "Hi, I'd like to connect!")
+                            .to_string(),
                         cx,
                     );
                 },
             );
-            let video_btn = card_icon_btn(
-                "pc-act-video",
-                IconKind::Video,
-                t(lang, "Gọi video", "Video call"),
-                CardBtnStyle::Ghost,
-                pal,
-                move |_, cx| {
-                    st_vid.update(cx, |s, cx| {
-                        s.person_card = None;
-                        cx.notify();
-                    });
-                    call_actions::start_call_with_peer(
-                        st_vid.clone(),
-                        uid_vid.clone(),
-                        nm_vid.clone(),
-                        av_vid.clone(),
-                        true,
-                        cx,
-                    );
-                },
+            scroll = scroll.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(msg_btn)
+                    .child(add_btn),
             );
-            if !is_friend {
-                // 4 nút -> lưới 2×2 cân đối tuyệt đối (`.pc-actions.four-col` trên `main`)
-                let st_fr = store.clone();
-                let uid_fr = person.uid.clone();
-                let nm_fr = display.clone();
-                let add_btn = card_icon_btn(
-                    "pc-act-addfr",
-                    IconKind::UserPlus,
-                    t(lang, "Kết bạn", "Add friend"),
-                    CardBtnStyle::AccentSoft,
-                    pal,
-                    move |_, cx| {
-                        social_actions::send_friend_req_now(
-                            st_fr.clone(),
-                            uid_fr.clone(),
-                            nm_fr.clone(),
-                            t(lang, "Xin chào, mình muốn kết bạn!", "Hi, I'd like to connect!")
-                                .to_string(),
-                            cx,
-                        );
-                    },
-                );
-                scroll = scroll.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(msg_btn)
-                                .child(add_btn),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(voice_btn)
-                                .child(video_btn),
-                        ),
-                );
-            } else {
-                // 3 nút -> 1 hàng 3 cột đều nhau (`.pc-actions.three-col` trên `main`)
-                scroll = scroll.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(msg_btn)
-                        .child(voice_btn)
-                        .child(video_btn),
-                );
-            }
         }
     }
 

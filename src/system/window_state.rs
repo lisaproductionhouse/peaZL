@@ -78,16 +78,6 @@ pub fn position_is_sane(x: i32, y: i32, monitors: &[Rect]) -> bool {
     })
 }
 
-/// 4 câu phản hồi nhanh mặc định khi từ chối cuộc gọi (giống Zalux Studio).
-pub fn default_quick_replies() -> Vec<String> {
-    vec![
-        "Anh/em đang bận chút, lát gọi lại nhé!".into(),
-        "Đang trong cuộc họp, nhắn tin giúp mình nhé.".into(),
-        "Hiện không tiện nghe máy, có việc gì gấp không ạ?".into(),
-        "Đang ngoài đường ồn quá, lát về mình gọi lại nha.".into(),
-    ]
-}
-
 /// Tuỳ chọn shell + Thiết lập Zalux — file `shell-settings.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -120,18 +110,12 @@ pub struct ShellSettings {
     pub sound: bool,
     /// Tên file (trong sounds dir) hoặc rỗng = mặc định/placeholder.
     pub noti_sound: String,
-    /// Tên file ringtone trong sounds dir ("" = ringtone mặc định).
-    pub ringtone: String,
     /// Zalux Studio · Riêng tư: chặn gửi tín hiệu "Đang nhập…".
     pub hide_typing: bool,
     /// Zalux Studio · Riêng tư: chặn gửi tín hiệu "Đã nhận".
     pub hide_delivered: bool,
     /// Zalux Studio · Riêng tư: chặn gửi tín hiệu "Đã xem".
     pub hide_seen: bool,
-    /// Zalux Studio · Phản hồi nhanh khi từ chối cuộc gọi đến.
-    pub quick_reply_enabled: bool,
-    /// Tối đa 5 câu trả lời mẫu.
-    pub quick_replies: Vec<String>,
     /// Cảm xúc mặc định khi click trái nút thả nhanh góc bong bóng.
     pub quick_react_default: String,
     /// Thanh cảm xúc cá nhân (1..=8 icon) khi chuột phải / bấm nút cảm xúc.
@@ -208,12 +192,9 @@ impl Default for ShellSettings {
             cap_60fps: false,
             sound: true,
             noti_sound: String::new(),
-            ringtone: String::new(),
             hide_typing: false,
             hide_delivered: false,
             hide_seen: false,
-            quick_reply_enabled: true,
-            quick_replies: default_quick_replies(),
             quick_react_default: "/-heart".to_string(),
             quick_react_bar: default_quick_react_bar(),
             download_dir: String::new(),
@@ -264,7 +245,6 @@ impl ShellSettings {
                 | "hide_typing"
                 | "hide_delivered"
                 | "hide_seen"
-                | "quick_reply_enabled"
                 | "allow_unencrypted_storage"
                 | "account_display_seen"
                 | "sidebar_collapsed"
@@ -287,7 +267,7 @@ impl ShellSettings {
                         "account_display_seen" => out.account_display_seen = b,
                         "sidebar_collapsed" => out.sidebar_collapsed = b,
                         "sidebar_bubble_timer_bar" => out.sidebar_bubble_timer_bar = b,
-                        _ => out.quick_reply_enabled = b,
+                        _ => {}
                     }
                 }
                 "theme" => {
@@ -371,26 +351,10 @@ impl ShellSettings {
                         out.noti_sound = sanitize_file_name(s);
                     }
                 }
-                "ringtone" => {
-                    if let Some(s) = v.as_str() {
-                        out.ringtone = sanitize_file_name(s);
-                    }
-                }
                 "download_dir" => {
                     if let Some(s) = v.as_str() {
                         let clean = s.trim().trim_end_matches(['/', '\\']).to_string();
                         out.download_dir = clean;
-                    }
-                }
-                "quick_replies" => {
-                    if let Some(arr) = v.as_array() {
-                        out.quick_replies = arr
-                            .iter()
-                            .filter_map(|x| x.as_str())
-                            .map(|s| s.trim().chars().take(160).collect::<String>())
-                            .filter(|s| !s.is_empty())
-                            .take(5)
-                            .collect();
                     }
                 }
                 "quick_react_default" => {
@@ -570,7 +534,6 @@ impl ShellSettings {
             self.sidebar_droplet_y_ratio = self.sidebar_droplet_y_ratio.clamp(0.12, 0.88);
         }
         self.noti_sound = sanitize_file_name(&self.noti_sound);
-        self.ringtone = sanitize_file_name(&self.ringtone);
         self
     }
 }
@@ -760,7 +723,6 @@ fn xml_escape_plist(raw: &str) -> String {
 
 struct PersistSettingsJob {
     settings: ShellSettings,
-    sync_ringtone: bool,
     sync_autostart: bool,
 }
 
@@ -775,14 +737,10 @@ fn persist_settings_tx() -> &'static std::sync::mpsc::Sender<PersistSettingsJob>
                 while let Ok(mut job) = rx.recv() {
                     // Coalesce burst liên tiếp (vd bấm nút +/- liên tục) nhưng vẫn giữ mọi cờ sync
                     while let Ok(next) = rx.try_recv() {
-                        job.sync_ringtone |= next.sync_ringtone;
                         job.sync_autostart |= next.sync_autostart;
                         job.settings = next.settings;
                     }
                     save_shell_settings(&shell_data_dir(), &job.settings);
-                    if job.sync_ringtone {
-                        crate::system::sound::sync_ringtone_setting(&job.settings.ringtone);
-                    }
                     if job.sync_autostart {
                         sync_autostart(job.settings.autostart);
                     }
@@ -803,15 +761,11 @@ pub fn update_settings(patch: &serde_json::Value) -> ShellSettings {
         }
         Err(_) => ShellSettings::default().merged_with_patch(patch),
     };
-    if patch.get("sound").is_some() && !merged.sound {
-        crate::system::sound::stop_ringtone_loop();
-    }
     if patch.get("lang").is_some() {
         crate::system::tray::request_rebuild_menu();
     }
     let _ = persist_settings_tx().send(PersistSettingsJob {
         settings: merged.clone(),
-        sync_ringtone: patch.get("ringtone").is_some(),
         sync_autostart: patch.get("autostart").is_some(),
     });
     merged
@@ -1010,7 +964,6 @@ mod tests {
             "sound": "yes",           // sai kiểu bool → bỏ qua
             "minimize_to_tray": true,
             "noti_sound": "../../etc/passwd.mp3", // path traversal → bị strip
-            "ringtone": "my ring.mp3"
         });
         let merged = base.merged_with_patch(&patch);
         assert!(!merged.notifications);
@@ -1018,13 +971,12 @@ mod tests {
         assert!(merged.minimize_to_tray);
         assert_eq!(merged.noti_sound, "passwd.mp3"); // file_name basename
                                                      // hmm: "../..etc" → basename "passwd.mp3", ký tự hợp lệ → giữ
-        assert_eq!(merged.ringtone, "my ring.mp3");
     }
 
     #[test]
     fn sanitize_file_name_rules() {
         assert_eq!(sanitize_file_name("noti-x.mp3"), "noti-x.mp3");
-        assert_eq!(sanitize_file_name("/a/b/ringtone z.ogg"), "ringtone z.ogg");
+        assert_eq!(sanitize_file_name("/a/b/noti z.ogg"), "noti z.ogg");
         assert_eq!(sanitize_file_name("evil.sh"), "");
         assert_eq!(sanitize_file_name("..mp3"), "");
         assert_eq!(sanitize_file_name(""), "");
@@ -1039,7 +991,6 @@ mod tests {
             minimize_to_tray: false,
             sound: true,
             noti_sound: "a.wav".into(),
-            ringtone: String::new(),
             ..Default::default()
         };
         save_shell_settings(&dir, &s);
@@ -1065,12 +1016,9 @@ mod tests {
             cap_60fps: true,
             sound: false,
             noti_sound: "noti-pop.mp3".into(),
-            ringtone: "ringtone-a.mp3".into(),
             hide_typing: true,
             hide_delivered: false,
             hide_seen: true,
-            quick_reply_enabled: true,
-            quick_replies: vec!["Đang bận".into()],
             quick_react_default: "/-heart".into(),
             quick_react_bar: default_quick_react_bar(),
             download_dir: String::new(),
@@ -1099,7 +1047,7 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         let obj = v.as_object().unwrap();
-        assert_eq!(obj.len(), 36);
+        assert_eq!(obj.len(), 33);
         assert_eq!(v["sidebar_bubble_timer_bar"], false);
         assert_eq!(v["primary_color"], "#eab308");
         assert_eq!(v["sidebar_reveal_mode"], "hover");
@@ -1127,10 +1075,8 @@ mod tests {
         assert_eq!(v["cap_60fps"], true);
         assert_eq!(v["sound"], false);
         assert_eq!(v["noti_sound"], "noti-pop.mp3");
-        assert_eq!(v["ringtone"], "ringtone-a.mp3");
         assert_eq!(v["hide_typing"], true);
         assert_eq!(v["hide_seen"], true);
-        assert_eq!(v["quick_reply_enabled"], true);
         let back: ShellSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, s);
     }

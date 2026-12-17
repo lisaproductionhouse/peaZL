@@ -2,7 +2,6 @@
 members = [
     "crates/zalo-core",
     "crates/zalo-app",
-    "crates/zalo-media",
 ]
 exclude = [
     "crates/xim-ctext-patch",
@@ -40,7 +39,6 @@ arboard = "3"
 open = "5"
 smallvec = "1"
 anyhow = "1"
-cpal = "0.18"
 qrcodegen = "1.8"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 

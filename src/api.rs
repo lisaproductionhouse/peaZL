@@ -4667,7 +4667,7 @@ pub fn photo_caption_of(m: &Message) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Đồng bộ / cuộc gọi / gọi nhóm
+// Đồng bộ
 // ---------------------------------------------------------------------------
 
 pub async fn sync_status() -> Result<Value, String> {
@@ -4694,77 +4694,6 @@ pub fn force_stop_sync_now() -> bool {
     zalo_app::sync::force_stop(shared().core.as_ref())
 }
 
-pub async fn call_invite(peer_uid: &str, video: bool) -> Result<Value, String> {
-    zalo_app::call::invite(&shared().core, peer_uid, video).await
-}
-
-pub async fn call_accept_with_options(
-    call_id: &str,
-    cam_start_off: bool,
-) -> Result<Value, String> {
-    zalo_app::call::accept_with_options(&shared().core, call_id, cam_start_off).await
-}
-
-pub async fn call_decline(call_id: &str) -> Result<Value, String> {
-    zalo_app::call::decline(&shared().core, call_id).await
-}
-
-pub async fn call_hangup(call_id: &str) -> Result<Value, String> {
-    zalo_app::call::hangup(shared().core.as_ref(), call_id).await
-}
-
-pub async fn call_mute(call_id: &str, muted: bool) -> Result<Value, String> {
-    zalo_app::call::mute(shared().core.as_ref(), call_id, muted).await
-}
-
-pub async fn call_speaker_off(off: bool) -> Result<Value, String> {
-    zalo_app::call::set_speaker_off(&shared().core, off).await
-}
-
-pub async fn call_camera(on: bool) -> Result<Value, String> {
-    zalo_app::call::set_camera(&shared().core, on).await
-}
-
-pub async fn call_set_audio_device(
-    input: Option<String>,
-    output: Option<String>,
-) -> Result<Value, String> {
-    zalo_app::call::set_audio_device(&shared().core, input, output).await
-}
-
-pub fn list_audio_devices() -> (Vec<(String, String)>, Vec<(String, String)>) {
-    zalo_app::call::list_audio_devices()
-}
-
-pub fn default_audio_devices() -> (String, String) {
-    zalo_app::call::default_audio_devices(&shared().core)
-}
-
-pub fn saved_audio_device_prefs() -> (String, String) {
-    zalo_app::call::saved_audio_device_prefs(&shared().core)
-}
-
-pub fn saved_video_device_pref() -> String {
-    zalo_app::call::saved_video_device_pref(&shared().core)
-}
-
-pub fn list_video_devices() -> Vec<(String, String, bool)> {
-    zalo_app::call::list_video_devices()
-}
-
-pub fn default_video_device() -> String {
-    zalo_app::call::default_video_device(&shared().core)
-}
-
-pub fn set_video_device(path: &str) {
-    zalo_app::call::set_video_device(&shared().core, path);
-}
-
-pub async fn group_set_video_device(path: String) -> Result<Value, String> {
-    zalo_app::call::set_video_device(&shared().core, &path);
-    zalo_app::group_engine::restart_camera_if_on(&shared().core).await
-}
-
 /// Thư mục chứa ảnh dán tạm từ clipboard (`<data_dir>/paste`).
 pub fn paste_dir() -> std::path::PathBuf {
     shared().core.data_dir.join("paste")
@@ -4772,93 +4701,6 @@ pub fn paste_dir() -> std::path::PathBuf {
 
 pub fn rich_cache_dir() -> std::path::PathBuf {
     shared().core.data_dir.join("rich-cache")
-}
-
-// ---------------------------------------------------------------------------
-// Cuộc gọi nhóm
-// ---------------------------------------------------------------------------
-
-pub async fn group_start(
-    conv_id: &str,
-    name: &str,
-    avatar: &str,
-    video: bool,
-    member_ids: Option<&[String]>,
-) -> Result<Value, String> {
-    let info = group_info(conv_id).await;
-    // Đối chiếu ZWC `group.js`: `12433/12434` BẮT BUỘC nhận `userId` dạng số 18–19 chữ số (`m.uid`),
-    // TUYỆT ĐỐI KHÔNG gửi `globalId` 32 ký tự chữ-số (server trả err=114 và không đổ chuông).
-    let members: Vec<(String, String, String)> = info
-        .members
-        .iter()
-        .filter(|m| !m.uid.trim().is_empty())
-        .filter(|m| match member_ids {
-            None => true,
-            Some(ids) => {
-                ids.is_empty()
-                    || ids
-                        .iter()
-                        .any(|i| i == &m.uid || (!m.global.is_empty() && i == &m.global))
-            }
-        })
-        .map(|m| (m.uid.trim().to_string(), m.name.clone(), m.avatar.clone()))
-        .collect();
-    zalo_app::group_engine::start(&shared().core, conv_id, name, avatar, video, &members).await
-}
-
-pub async fn group_accept(call_id: &str) -> Result<Value, String> {
-    zalo_app::group_engine::accept(&shared().core, call_id).await
-}
-
-pub async fn group_decline(call_id: &str) -> Result<Value, String> {
-    zalo_app::group_engine::decline(&shared().core, call_id).await
-}
-
-pub async fn group_hangup() -> Result<Value, String> {
-    zalo_app::group_engine::hangup(&shared().core).await
-}
-
-pub async fn group_mute(muted: bool) -> Result<Value, String> {
-    zalo_app::group_engine::set_muted(&shared().core, muted).await
-}
-
-pub async fn group_camera(on: bool) -> Result<Value, String> {
-    zalo_app::group_engine::set_camera(&shared().core, on).await
-}
-
-pub async fn group_speaker_off(off: bool) -> Result<Value, String> {
-    zalo_app::group_engine::set_speaker_off(&shared().core, off).await
-}
-
-pub async fn group_set_audio_device(
-    input: Option<String>,
-    output: Option<String>,
-) -> Result<Value, String> {
-    zalo_app::group_engine::set_audio_device(&shared().core, input, output).await
-}
-
-pub async fn group_screen_share(on: bool) -> Result<Value, String> {
-    zalo_app::group_engine::set_screen_share(&shared().core, on).await
-}
-
-pub async fn call_screen_share(on: bool) -> Result<Value, String> {
-    zalo_app::call_engine::set_screen_share(&shared().core, on).await
-}
-
-pub async fn group_invite_call(user_ids: &[String]) -> Result<Value, String> {
-    zalo_app::group_engine::invite_members(&shared().core, user_ids).await
-}
-
-pub async fn group_rejoin(
-    call_id: &str,
-    group_id: &str,
-    host_id: &str,
-    name: &str,
-    avatar: &str,
-    video: bool,
-) -> Result<Value, String> {
-    zalo_app::group_engine::rejoin(&shared().core, call_id, group_id, host_id, name, avatar, video)
-        .await
 }
 
 /// Parse một row JSON backend thành `Thread` (pure để test): ghim/mute theo

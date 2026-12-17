@@ -12240,7 +12240,7 @@ mod live_debug_tests {
         }
     }
 
-    /// Smoke test toàn diện toàn bộ API đã sửa + API chưa dùng + call short_uid +
+    /// Smoke test toàn diện toàn bộ API đã sửa + API chưa dùng +
     /// kiểm tra gửi/quote/react/thu hồi an toàn **CHỈ** trên hội thoại Cloud (`My Documents`).
     #[tokio::test]
     #[ignore]
@@ -12255,12 +12255,7 @@ mod live_debug_tests {
         }
         let me_uid = core.session_parts().ok().and_then(|p| p.ctx.uid).unwrap_or_default();
 
-        // 1) Call short_uid (nguyên nhân gốc gây our_short=0 → lỗi -106 khi nhận cuộc gọi!)
-        let short_uid = crate::call_engine::resolve_own_short_uid(&core).await;
-        println!("[smoke] resolve_own_short_uid -> {short_uid}");
-        assert!(short_uid > 0, "resolve_own_short_uid MUST return > 0 for calls to work!");
-
-        // 2) Threads + Aliases + Last-seen + Online + Parse-link
+        // 1) Threads + Aliases + Last-seen + Online + Parse-link
         let threads = core.threads().await.expect("threads()");
         println!("[smoke] threads = {}", threads.len());
         assert!(!threads.is_empty(), "threads() must not be empty");
@@ -12311,7 +12306,7 @@ mod live_debug_tests {
             mutes.as_ref().map(|v| v.to_string().chars().take(160).collect::<String>())
         );
 
-        // 3) get_msg_status (12016/12017) + get_last_seen_bulk (12009) + reminder_list (GET) + get_last_online (12090)
+        // 2) get_msg_status (12016/12017) + get_last_seen_bulk (12009) + reminder_list (GET) + get_last_online (12090)
         let friend_t = threads
             .iter()
             .find(|t| {
@@ -12358,7 +12353,7 @@ mod live_debug_tests {
             smap.get("friend")
         );
 
-        // 4) Safe send → quote → react → recall round-trip ONLY on self-cloud (`My Documents`)
+        // 3) Safe send → quote → react → recall round-trip ONLY on self-cloud (`My Documents`)
         let cloud_t = threads
             .iter()
             .find(|t| t["cloud"].as_bool() == Some(true) || t["name"].as_str() == Some("My Documents"));

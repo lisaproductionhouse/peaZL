@@ -6,8 +6,7 @@
 //! - `send_file()` → upload chunk 2MB lên `tt-files` (`photo_original/upload` cho
 //!   ảnh, `asyncfile/upload` cho file/video) rồi gửi `photo_original/send` /
 //!   `asyncfile/msg`; phát `upload-progress` từng chunk.
-//! - `send_voice()` → WAV PCM → Opus 16k mono (zalo-media); upload voice còn TODO
-//!   (cần xác định container + endpoint `message/voice/upload`).
+//!   File âm thanh (mp3/wav/ogg...) đi như tệp thường; peaZL không gửi/phát tin thoại.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -91,11 +90,6 @@ pub const UPLOAD_CHUNK_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_VIDEO_BYTES: u64 = 100 * 1024 * 1024;
 pub const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
-pub const MAX_VOICE_BYTES: u64 = 5 * 1024 * 1024;
-
-/// Thông báo lỗi trả về khi định dạng tệp hợp lệ nhưng luồng tải lên trực tiếp chưa hỗ trợ.
-/// Giữ chuỗi ổn định để test offline + script kiểm tra đúng nhánh.
-pub const UPLOAD_CAPTURE_TODO: &str = "chưa có capture upload (up_file/media_store) — xem docs/protocol-map.md §7.6 TODO capture acc phụ";
 
 /// Metadata gom cụm nhiều ảnh thành một album (`groupLayoutId`, `totalItemInGroup`, `idInGroup`),
 /// giúp các thiết bị nhận hiển thị nhóm ảnh gửi cùng lúc trong một khung album thống nhất.
@@ -146,7 +140,6 @@ pub fn is_groupable_image_path(path: &str) -> bool {
 pub enum UploadKind {
     Image,
     Video,
-    Voice,
     File,
 }
 
@@ -155,7 +148,6 @@ impl UploadKind {
         match self {
             UploadKind::Image => "image",
             UploadKind::Video => "video",
-            UploadKind::Voice => "voice",
             UploadKind::File => "file",
         }
     }
@@ -164,7 +156,6 @@ impl UploadKind {
         match self {
             UploadKind::Image => MAX_IMAGE_BYTES,
             UploadKind::Video => MAX_VIDEO_BYTES,
-            UploadKind::Voice => MAX_VOICE_BYTES,
             UploadKind::File => MAX_FILE_BYTES,
         }
     }
@@ -467,7 +458,7 @@ impl AppCore {
         let tmp_for_task = tmp.clone();
         let out_for_task = out_tmp.clone();
         // Decode/scale ảnh trên blocking pool bằng pure-Rust `image` + `jxl-oxide` (hỗ trợ đầy đủ
-        // PNG/JPEG/WebP/GIF/BMP và JPEG XL `.jxl` từ CDN Zalo; fallback `ffmpeg` cho codec lạ, 0 GTK/GDK).
+        // PNG/JPEG/WebP/GIF/BMP và JPEG XL `.jxl` từ CDN Zalo; 0 GTK/GDK, không gọi `ffmpeg`).
         // Không bao giờ upscale ảnh gốc nhỏ hơn `w` để tránh làm mờ ảnh avatar/cover khi mở lightbox.
         let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
             let img = decode_any_image(&tmp_for_task)?;
@@ -1499,9 +1490,6 @@ impl AppCore {
         let plan = tokio::task::spawn_blocking(move || plan_upload(&p_plan))
             .await
             .map_err(|e| format!("lập kế hoạch gửi tệp: {e}"))??;
-        if plan.kind == UploadKind::Voice {
-            return Err("file âm thanh: dùng send_voice".into());
-        }
         let parts = self.session_parts()?;
         let guard = self.session_guard_for_uid(parts.uid.clone());
         let up = self.upload_chunks(thread_id, &p, &plan, &parts).await?;
@@ -2115,24 +2103,6 @@ impl AppCore {
             .ok()
             .and_then(|r| r.ok())
     }
-
-    /// Gửi tin thoại (A2). WAV PCM → Opus 16k mono qua `zalo-media`
-    /// (đúng tham số thoại Zalo), phát `upload-progress`, rồi cùng TODO upload
-    /// như `send_file` khi kết nối đường truyền tải tệp âm thanh.
-    pub async fn send_voice(&self, thread_id: &str, path: &str) -> Result<Value, String> {
-        let src = std::path::Path::new(path);
-        let packets = prepare_voice_packets(src)?;
-        let upload_id = upload_id(thread_id);
-        let total = packets.len() as u64;
-        for (i, _) in packets.iter().enumerate() {
-            self.emit(
-                "upload-progress",
-                json!({"id": upload_id, "done": (i + 1) as u64, "total": total}),
-            );
-        }
-        let _ = packets;
-        Err(UPLOAD_CAPTURE_TODO.into())
-    }
 }
 
 fn normalize_width(width: u32) -> u32 {
@@ -2276,7 +2246,8 @@ pub fn photo_host_allowed(host: &str) -> bool {
 /// Giải mã mọi định dạng ảnh từ CDN Zalo không cần GTK/GDK:
 /// 1. Pure-Rust `image` (PNG / JPEG / WebP / GIF / BMP)
 /// 2. Pure-Rust `jxl-oxide` (JPEG XL `.jxl` — định dạng ảnh mặc định của CDN Zalo!)
-/// 3. Fallback `ffmpeg` cho các định dạng ngoại lệ (AVIF / HEIF / ...).
+///
+/// Không còn nhánh dự phòng `ffmpeg` (AVIF / HEIF ngoại lệ → báo không giải mã được).
 fn decode_any_image(path: &std::path::Path) -> Result<image::DynamicImage, String> {
     if let Ok(reader) = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()) {
         if let Ok(img) = reader.decode() {
@@ -2286,29 +2257,6 @@ fn decode_any_image(path: &std::path::Path) -> Result<image::DynamicImage, Strin
 
     if let Ok(img) = decode_jxl_image(path) {
         return Ok(img);
-    }
-
-    // Fallback cuối cho AVIF/HEIF nếu hệ thống có `ffmpeg`.
-    let mut ff_cmd = std::process::Command::new(zalo_media::video::ffmpeg_executable());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt as _;
-        ff_cmd.creation_flags(0x0800_0000);
-    }
-    // `-protocol_whitelist file`: chỉ cho ffmpeg đọc file cục bộ — byte ảnh do người
-    // gửi kiểm soát (vd playlist HLS / `concat:`) không thể khiến ffmpeg tự mở
-    // kết nối mạng.
-    if let Ok(out) = ff_cmd
-        .args(["-y", "-v", "error", "-protocol_whitelist", "file", "-i"])
-        .arg(path)
-        .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"])
-        .output()
-    {
-        if out.status.success() && !out.stdout.is_empty() {
-            if let Ok(img) = image::load_from_memory(&out.stdout) {
-                return Ok(img);
-            }
-        }
     }
 
     Err("không giải mã được ảnh".into())
@@ -2819,7 +2767,6 @@ pub fn kind_of(path: &Path) -> Result<UploadKind, String> {
     match ext.as_str() {
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" => Ok(UploadKind::Image),
         "mp4" | "mov" | "avi" | "mkv" | "webm" => Ok(UploadKind::Video),
-        "opus" | "ogg" | "mp3" | "m4a" | "wav" | "amr" => Ok(UploadKind::Voice),
         _ => Ok(UploadKind::File),
     }
 }
@@ -2917,101 +2864,6 @@ fn upload_id(thread_id: &str) -> String {
             .map(|d| d.as_millis())
             .unwrap_or(0)
     )
-}
-
-/// Chuẩn bị gói Opus cho tin thoại (A2): đọc WAV PCM → mono → resample 16kHz
-/// → encode từng frame 20ms bằng `zalo-media` (đúng tham số thoại Zalo:
-/// 16kHz mono). File `.opus`/`.ogg` có sẵn thì validate đuôi + trả rỗng
-/// (chờ đóng gói container khi gửi). Các định dạng khác có thể chuyển mã qua `ffmpeg`.
-pub fn prepare_voice_packets(path: &Path) -> Result<Vec<Vec<u8>>, String> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .unwrap_or_default();
-    match ext.as_str() {
-        "opus" | "ogg" => {
-            let md =
-                std::fs::metadata(path).map_err(|e| format!("không đọc được file: {e}"))?;
-            if md.len() == 0 || md.len() > MAX_VOICE_BYTES {
-                return Err("file voice không hợp lệ/quá lớn".into());
-            }
-            Ok(Vec::new())
-        }
-        "wav" => encode_wav_to_opus(path),
-        _ => Err("voice chỉ nhận .wav (PCM) hoặc .opus/.ogg; định dạng khác cần ffmpeg (TODO)".into()),
-    }
-}
-
-/// WAV PCM16 → Opus packets. Hỗ trợ mono/stereo, mọi sample rate
-/// (resample linear về 16kHz qua `zalo-media`). Frame cuối thiếu được pad 0.
-fn encode_wav_to_opus(path: &Path) -> Result<Vec<Vec<u8>>, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("không đọc được file: {e}"))?;
-    if bytes.len() > MAX_VOICE_BYTES as usize + 44 {
-        return Err("file voice quá lớn".into());
-    }
-    let (pcm_mono, rate) = parse_wav_mono16(&bytes)?;
-    if pcm_mono.is_empty() {
-        return Err("file voice rỗng".into());
-    }
-    // i16 → f32 → resample 16k → i16.
-    let float_in: Vec<f32> = pcm_mono.iter().map(|s| *s as f32 / 32768.0).collect();
-    let resampled = zalo_media::audio::resample_linear(&float_in, rate, 16000);
-    let pcm16: Vec<i16> = resampled
-        .iter()
-        .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16)
-        .collect();
-    let mut enc = zalo_media::audio::OpusEncoder::new().map_err(|e| e.to_string())?;
-    let mut out = Vec::new();
-    for frame in pcm16.chunks(zalo_media::audio::FRAME_SAMPLES) {
-        let mut buf = [0i16; zalo_media::audio::FRAME_SAMPLES];
-        buf[..frame.len()].copy_from_slice(frame);
-        out.push(enc.encode(&buf).map_err(|e| e.to_string())?);
-    }
-    if out.is_empty() {
-        return Err("file voice rỗng".into());
-    }
-    Ok(out)
-}
-
-/// Parse WAV PCM16 (header 44 byte tối thiểu) → (mẫu mono, sample rate).
-/// Stereo gộp trung bình 2 kênh.
-fn parse_wav_mono16(bytes: &[u8]) -> Result<(Vec<i16>, u32), String> {
-    if bytes.len() < 44 {
-        return Err("không phải WAV PCM16".into());
-    }
-    if &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return Err("không phải WAV PCM16".into());
-    }
-    let channels = u16::from_le_bytes([bytes[22], bytes[23]]);
-    let rate = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]);
-    let bits = u16::from_le_bytes([bytes[34], bytes[35]]);
-    if bits != 16 || (channels != 1 && channels != 2) || rate == 0 {
-        return Err("chỉ hỗ trợ WAV PCM16 mono/stereo".into());
-    }
-    if &bytes[36..40] != b"data" {
-        return Err("WAV không có chunk data".into());
-    }
-    let data_len = u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]) as usize;
-    let start = 44usize;
-    let end = start.saturating_add(data_len).min(bytes.len());
-    if end <= start {
-        return Err("file voice rỗng".into());
-    }
-    let raw = &bytes[start..end];
-    let mut mono = Vec::with_capacity(raw.len() / (2 * channels as usize));
-    if channels == 1 {
-        for c in raw.chunks_exact(2) {
-            mono.push(i16::from_le_bytes([c[0], c[1]]));
-        }
-    } else {
-        for c in raw.chunks_exact(4) {
-            let l = i16::from_le_bytes([c[0], c[1]]) as i32;
-            let r = i16::from_le_bytes([c[2], c[3]]) as i32;
-            mono.push(((l + r) / 2) as i16);
-        }
-    }
-    Ok((mono, rate))
 }
 
 /// Thống kê dung lượng theo từng hội thoại trong kho tài khoản (`accounts/<uid>/files/` + `downloads/` khớp DB).
@@ -3715,25 +3567,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
-    async fn send_voice_rejects_unsupported_format() {
-        let (core, dir) = test_core("voice");
-        let p = dir.join("clip.mp3");
-        std::fs::write(&p, b"fake").unwrap();
-        let e = core
-            .send_voice("t1", p.to_str().unwrap())
-            .await
-            .unwrap_err();
-        assert!(e.contains("ffmpeg"), "unexpected: {e}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     #[test]
     fn kind_detection_by_extension() {
         use std::path::Path;
         assert_eq!(kind_of(Path::new("a.JPG")).unwrap(), UploadKind::Image);
         assert_eq!(kind_of(Path::new("a.mp4")).unwrap(), UploadKind::Video);
-        assert_eq!(kind_of(Path::new("a.opus")).unwrap(), UploadKind::Voice);
+        // File âm thanh (mp3/wav/ogg/opus/...) gửi như tệp thường — peaZL không có tin thoại.
+        assert_eq!(kind_of(Path::new("a.opus")).unwrap(), UploadKind::File);
+        assert_eq!(kind_of(Path::new("a.mp3")).unwrap(), UploadKind::File);
         assert_eq!(kind_of(Path::new("a.pdf")).unwrap(), UploadKind::File);
         assert!(kind_of(Path::new("noext")).is_err());
     }
@@ -3777,58 +3618,6 @@ mod tests {
         let e = plan_upload(&big).unwrap_err();
         assert!(e.contains("quá lớn"), "unexpected: {e}");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Tạo WAV PCM16 mono tối giản (header 44 byte) cho test encode.
-    fn write_test_wav(path: &Path, rate: u32, samples: &[i16]) {
-        let mut v = Vec::new();
-        let data_len = (samples.len() * 2) as u32;
-        v.extend_from_slice(b"RIFF");
-        v.extend_from_slice(&(36 + data_len).to_le_bytes());
-        v.extend_from_slice(b"WAVEfmt ");
-        v.extend_from_slice(&16u32.to_le_bytes());
-        v.extend_from_slice(&1u16.to_le_bytes()); // PCM
-        v.extend_from_slice(&1u16.to_le_bytes()); // mono
-        v.extend_from_slice(&rate.to_le_bytes());
-        v.extend_from_slice(&(rate * 2).to_le_bytes());
-        v.extend_from_slice(&2u16.to_le_bytes());
-        v.extend_from_slice(&16u16.to_le_bytes());
-        v.extend_from_slice(b"data");
-        v.extend_from_slice(&data_len.to_le_bytes());
-        for s in samples {
-            v.extend_from_slice(&s.to_le_bytes());
-        }
-        std::fs::write(path, v).unwrap();
-    }
-
-    #[test]
-    fn wav_to_opus_encodes_16k_mono_frames() {
-        let dir = std::env::temp_dir().join(format!(
-            "zalo-app-media-wav-{}-{}",
-            std::process::id(),
-            nonce()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        // 8kHz 0.1s sóng sine → resample lên 16k → 5 frame 20ms.
-        let samples: Vec<i16> = (0..800)
-            .map(|i| ((i as f32 * 0.1).sin() * 20000.0) as i16)
-            .collect();
-        let p = dir.join("sine.wav");
-        write_test_wav(&p, 8000, &samples);
-        let packets = prepare_voice_packets(&p).expect("encode");
-        assert_eq!(packets.len(), 5, "0.1s @16k = 5 frame");
-        assert!(packets.iter().all(|pkt| !pkt.is_empty()));
-        // .opus có sẵn thì validate đuôi, không encode lại.
-        let o = dir.join("ready.opus");
-        std::fs::write(&o, b"OpusHeadfake").unwrap();
-        assert!(prepare_voice_packets(&o).expect("opus").is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn wav_parser_rejects_non_wav() {
-        assert!(parse_wav_mono16(b"ngan").is_err());
-        assert!(prepare_voice_packets(std::path::Path::new("x.mp3")).is_err());
     }
 
     #[test]

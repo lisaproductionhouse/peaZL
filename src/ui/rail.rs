@@ -507,7 +507,7 @@ pub fn render_rail(store: &Entity<AppStore>, _window: &mut Window, cx: &mut App)
             st_settings.update(cx, |s, cx| {
                 s.close_popovers();
                 if s.update_state.has_update_notice() {
-                    s.settings_target_tab = Some(4);
+                    s.settings_target_tab = Some(3);
                 } else {
                     s.settings_target_tab = None;
                 }
