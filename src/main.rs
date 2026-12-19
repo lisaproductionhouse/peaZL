@@ -14,7 +14,6 @@ mod app;
 mod emoji_shortcode;
 mod i18n;
 mod reaction;
-mod selftest;
 #[allow(dead_code)]
 mod system;
 #[allow(dead_code)]
@@ -67,7 +66,7 @@ fn open_main_window(
     };
     let win_size = size(px(w as f32), px(h as f32));
     let bounds = Bounds::centered(None, win_size, cx);
-    let window_bounds = if maximized && !selftest::is_headless_self_test() {
+    let window_bounds = if maximized {
         WindowBounds::Maximized(bounds)
     } else {
         WindowBounds::Windowed(bounds)
@@ -84,8 +83,6 @@ fn open_main_window(
             title: Some(initial_title.into()),
             ..Default::default()
         }),
-        focus: !selftest::is_headless_self_test(),
-        show: !selftest::is_headless_self_test(),
         is_resizable: true,
         is_minimizable: true,
         app_id: Some("peaZL".to_string()),
@@ -163,7 +160,6 @@ fn lavapipe_icd(dirs: &[&str]) -> Option<std::path::PathBuf> {
 fn configure_vulkan_icd() {
     if std::env::var_os("VK_DRIVER_FILES").is_some()
         || std::env::var_os("VK_ICD_FILENAMES").is_some()
-        || selftest::is_headless_self_test()
     {
         return;
     }
@@ -257,9 +253,7 @@ fn configure_safe_stdio_log() {
         let _ = signal(SIGPIPE, SIG_IGN);
     }
 
-    if std::env::var("ZALUX_STDERR").ok().as_deref() == Some("1")
-        || selftest::is_headless_self_test()
-    {
+    if std::env::var("ZALUX_STDERR").ok().as_deref() == Some("1") {
         return;
     }
 
@@ -298,13 +292,6 @@ fn configure_safe_stdio_log() {
 }
 
 fn main() {
-    // Chế độ kiểm tra API liên tục không cần mở GUI (`--api-check` / `--api-watch [giây]`
-    // hoặc `ZALUX_API_CHECK=1` / `ZALUX_API_WATCH=60`).
-    if let Some(watch_secs) = selftest::cli_api_check_mode() {
-        let code = selftest::run_headless_api_check(watch_secs);
-        std::process::exit(code);
-    }
-
     #[cfg(target_os = "linux")]
     configure_vulkan_icd();
 
@@ -329,8 +316,7 @@ fn main() {
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,zbus=warn,ksni=warn"));
     #[cfg(target_os = "windows")]
     {
-        let use_file = std::env::var("ZALUX_STDERR").ok().as_deref() != Some("1")
-            && !selftest::is_headless_self_test();
+        let use_file = std::env::var("ZALUX_STDERR").ok().as_deref() != Some("1");
         let file_writer = if use_file {
             zalo_app::default_data_dir().ok().and_then(|dir| {
                 let _ = std::fs::create_dir_all(&dir);
@@ -609,10 +595,9 @@ fn main() {
             .detach();
         }
 
-        // Khởi chạy event pump WS/Sync/System + refresh định kỳ + kiểm tra cập nhật nền + khôi phục phiên.
+        // Khởi chạy event pump WS/Sync/System + refresh định kỳ + khôi phục phiên.
         app::events::start_event_pump(store.clone(), cx);
         app::events::start_periodic_refresh(store.clone(), cx);
-        app::updater_actions::start_background_update_check(store.clone(), cx);
         app::events::boot_session(store.clone(), cx);
 
         // Mặc định đóng cửa sổ (nút X) thu gọn xuống khay hệ thống khi `minimize_to_tray` bật và

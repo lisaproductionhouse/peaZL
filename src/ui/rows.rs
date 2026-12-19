@@ -385,6 +385,39 @@ pub fn detect_group_system_kind_with_rich(
     None
 }
 
+/// Mã bình chọn (`pollId`) của tin `group.poll`. Tin tạo / bình chọn / thêm phương án / khoá
+/// của cùng một bình chọn mang chung mã này (nằm trong `params` — chuỗi JSON hoặc object).
+fn poll_id_of(m: &Message) -> Option<i64> {
+    use serde_json::Value;
+    if m.kind != "group.poll" {
+        return None;
+    }
+    let root: Value = serde_json::from_str(m.raw.trim_start()).ok()?;
+    let params = match root.get("params") {
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
+        Some(v) => v.clone(),
+        None => Value::Null,
+    };
+    let detail = params.get("pollDetail").cloned().unwrap_or(Value::Null);
+    let id_in = |v: &Value| -> i64 {
+        ["pollId", "poll_id"]
+            .iter()
+            .filter_map(|k| v.get(*k))
+            .find_map(|x| {
+                x.as_i64()
+                    .or_else(|| x.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+            })
+            .unwrap_or(0)
+    };
+    for v in [&params, &detail, &root] {
+        let id = id_in(v);
+        if id > 0 {
+            return Some(id);
+        }
+    }
+    None
+}
+
 /// Tin hệ thống: ghim/bỏ ghim/nhắc hẹn/nhắc việc/kết bạn mới/sự kiện nhóm… căn giữa, không bong bóng, không avatar.
 /// Lưu ý: `chat.list.action` của OA (Báo Mới, Zalo OA, VinaPhone… với
 /// `attType: "l.a.header.only"`) có `m.rich` renderable và KHÔNG phải tin hệ
@@ -399,7 +432,12 @@ pub fn is_system_in(m: &Message, is_group: bool) -> bool {
     if m.kind == "recall" || m.kind == "chat.undo" {
         return false;
     }
-    if m.kind == "system" || m.kind == "group.event" || m.kind.starts_with("action.") {
+    // `group.poll`: thẻ bình chọn đã gỡ → hiện dòng thông báo căn giữa bằng chữ đã giải mã.
+    if m.kind == "system"
+        || m.kind == "group.event"
+        || m.kind == "group.poll"
+        || m.kind.starts_with("action.")
+    {
         return true;
     }
     let hydrated = m
@@ -509,20 +547,7 @@ pub fn build_rows(messages: &[Message], is_group: bool) -> Vec<Row> {
         return out;
     }
 
-    // Bình chọn: create + mỗi lượt vote đều là 1 tin riêng. Gom lại, chỉ giữ
-    // tin MỚI NHẤT của mỗi pollId để chỉ có 1 card giữa dòng chat.
-    let mut latest_poll: std::collections::HashMap<i64, (i64, usize)> =
-        std::collections::HashMap::new();
-    for (idx, m) in messages.iter().enumerate() {
-        if let Some(id) = crate::ui::bubbles::poll_of(m).map(|p| p.poll_id).filter(|id| *id > 0) {
-            let e = latest_poll.entry(id).or_insert((m.ts, idx));
-            if m.ts > e.0 {
-                *e = (m.ts, idx);
-            }
-        }
-    }
-    let poll_keep: std::collections::HashSet<usize> =
-        latest_poll.values().map(|(_, i)| *i).collect();
+    let mut seen_poll: std::collections::HashSet<i64> = std::collections::HashSet::new();
 
     // Key ngày cố định theo tin đầu (như reference `day:${threadId}`): nhãn
     // có thể đổi khi nạp tin cũ nhưng hàng divider không bị remount.
@@ -532,10 +557,10 @@ pub fn build_rows(messages: &[Message], is_group: bool) -> Vec<Row> {
     let mut i = 0usize;
     while i < messages.len() {
         let m = &messages[i];
-        // Poll cũ (đã có tin mới hơn cùng pollId) → bỏ, chỉ giữ 1 card.
-        if let Some(id) = crate::ui::bubbles::poll_of(m).map(|p| p.poll_id).filter(|id| *id > 0) {
-            if !poll_keep.contains(&i) {
-                let _ = id;
+        // Bình chọn: create + mỗi lượt vote đều là 1 tin `group.poll` riêng → chỉ giữ
+        // tin sớm nhất của mỗi pollId (dòng "đã tạo bình chọn"), các tin sau bỏ qua.
+        if let Some(id) = poll_id_of(m) {
+            if !seen_poll.insert(id) {
                 i += 1;
                 continue;
             }
@@ -1213,5 +1238,41 @@ mod tests {
             detect_group_system_kind(&recalled, true, crate::i18n::Lang::Vi),
             None
         );
+    }
+
+    #[test]
+    fn group_poll_messages_become_one_centered_note_per_poll() {
+        fn poll_msg(ts: i64, action: &str, poll_id: i64, text: &str) -> Message {
+            let mut m = msg(ts, false, "Lan", text);
+            m.kind = "group.poll".into();
+            m.sender_uid = "42".into();
+            m.raw = format!(
+                r#"{{"action":"{action}","params":"{{\"pollId\":\"{poll_id}\",\"question\":\"Ăn gì\"}}"}}"#
+            );
+            m
+        }
+
+        let create = poll_msg(1_700_000_010_000, "create", 7, "Lan đã tạo bình chọn: Ăn gì");
+        assert!(is_system(&create));
+        assert_eq!(poll_id_of(&create), Some(7));
+
+        // Mỗi lượt bình chọn là một tin riêng nhưng chỉ còn đúng 1 dòng cho mỗi pollId.
+        let msgs = vec![
+            create,
+            msg(1_700_000_011_000, false, "Minh", "xin chào"),
+            poll_msg(1_700_000_012_000, "vote", 7, "Minh đã bình chọn"),
+            poll_msg(1_700_000_013_000, "create", 8, "Lan đã tạo bình chọn: Đi đâu"),
+            poll_msg(1_700_000_014_000, "vote", 7, "Hà đã bình chọn"),
+        ];
+        let rows = build_rows(&msgs, true);
+        assert_eq!(rows_msg_indices(&rows), vec![0, 1, 3]);
+        assert!(rows.iter().any(|r| matches!(r, Row::Msg { idx: 0, system: true, .. })));
+        assert!(rows.iter().any(|r| matches!(r, Row::Msg { idx: 3, system: true, .. })));
+
+        // Tin thường không mang `pollId` không bao giờ bị coi là bình chọn.
+        let mut plain = msg(1_700_000_015_000, false, "Lan", "bình chọn: ăn gì");
+        plain.raw = r#"{"params":"{\"pollId\":\"7\"}"}"#.into();
+        assert_eq!(poll_id_of(&plain), None);
+        assert!(!is_system(&plain));
     }
 }

@@ -102,20 +102,12 @@ pub struct ShellSettings {
     pub minimize_to_tray: bool,
     /// Tự khởi động Zalux cùng phiên đăng nhập Linux (XDG autostart).
     pub autostart: bool,
-    /// Tự động kiểm tra bản cập nhật mới từ GitHub Releases ở nền.
-    pub auto_check_updates: bool,
     /// Giới hạn render về 60Hz (`false` = mở khoá Full Hz theo màn hình).
     pub cap_60fps: bool,
     /// Phát âm thanh cho notification mới.
     pub sound: bool,
     /// Tên file (trong sounds dir) hoặc rỗng = mặc định/placeholder.
     pub noti_sound: String,
-    /// Zalux Studio · Riêng tư: chặn gửi tín hiệu "Đang nhập…".
-    pub hide_typing: bool,
-    /// Zalux Studio · Riêng tư: chặn gửi tín hiệu "Đã nhận".
-    pub hide_delivered: bool,
-    /// Zalux Studio · Riêng tư: chặn gửi tín hiệu "Đã xem".
-    pub hide_seen: bool,
     /// Cảm xúc mặc định khi click trái nút thả nhanh góc bong bóng.
     pub quick_react_default: String,
     /// Thanh cảm xúc cá nhân (1..=8 icon) khi chuột phải / bấm nút cảm xúc.
@@ -188,13 +180,9 @@ impl Default for ShellSettings {
             notify_when_focused: false,
             minimize_to_tray: true,
             autostart: false,
-            auto_check_updates: true,
             cap_60fps: false,
             sound: true,
             noti_sound: String::new(),
-            hide_typing: false,
-            hide_delivered: false,
-            hide_seen: false,
             quick_react_default: "/-heart".to_string(),
             quick_react_bar: default_quick_react_bar(),
             download_dir: String::new(),
@@ -216,14 +204,6 @@ impl Default for ShellSettings {
 }
 
 impl ShellSettings {
-    /// Đếm số lớp bảo vệ riêng tư đang bật (0..=3).
-    pub fn privacy_count(&self) -> usize {
-        [self.hide_typing, self.hide_delivered, self.hide_seen]
-            .into_iter()
-            .filter(|&x| x)
-            .count()
-    }
-
     /// Merge một patch JSON vào settings hiện tại (chỉ nhận key đã biết,
     /// sai kiểu thì bỏ qua) — giống whitelist `zalo:set-shell-settings`.
     pub fn merged_with_patch(&self, patch: &serde_json::Value) -> Self {
@@ -239,12 +219,8 @@ impl ShellSettings {
                 | "notify_when_focused"
                 | "minimize_to_tray"
                 | "autostart"
-                | "auto_check_updates"
                 | "cap_60fps"
                 | "sound"
-                | "hide_typing"
-                | "hide_delivered"
-                | "hide_seen"
                 | "allow_unencrypted_storage"
                 | "account_display_seen"
                 | "sidebar_collapsed"
@@ -257,12 +233,8 @@ impl ShellSettings {
                         "notify_when_focused" => out.notify_when_focused = b,
                         "minimize_to_tray" => out.minimize_to_tray = b,
                         "autostart" => out.autostart = b,
-                        "auto_check_updates" => out.auto_check_updates = b,
                         "cap_60fps" => out.cap_60fps = b,
                         "sound" => out.sound = b,
-                        "hide_typing" => out.hide_typing = b,
-                        "hide_delivered" => out.hide_delivered = b,
-                        "hide_seen" => out.hide_seen = b,
                         "allow_unencrypted_storage" => out.allow_unencrypted_storage = b,
                         "account_display_seen" => out.account_display_seen = b,
                         "sidebar_collapsed" => out.sidebar_collapsed = b,
@@ -1012,13 +984,9 @@ mod tests {
             notify_when_focused: true,
             minimize_to_tray: true,
             autostart: true,
-            auto_check_updates: false,
             cap_60fps: true,
             sound: false,
             noti_sound: "noti-pop.mp3".into(),
-            hide_typing: true,
-            hide_delivered: false,
-            hide_seen: true,
             quick_react_default: "/-heart".into(),
             quick_react_bar: default_quick_react_bar(),
             download_dir: String::new(),
@@ -1047,7 +1015,7 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         let obj = v.as_object().unwrap();
-        assert_eq!(obj.len(), 33);
+        assert_eq!(obj.len(), 29);
         assert_eq!(v["sidebar_bubble_timer_bar"], false);
         assert_eq!(v["primary_color"], "#eab308");
         assert_eq!(v["sidebar_reveal_mode"], "hover");
@@ -1075,8 +1043,6 @@ mod tests {
         assert_eq!(v["cap_60fps"], true);
         assert_eq!(v["sound"], false);
         assert_eq!(v["noti_sound"], "noti-pop.mp3");
-        assert_eq!(v["hide_typing"], true);
-        assert_eq!(v["hide_seen"], true);
         let back: ShellSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, s);
     }

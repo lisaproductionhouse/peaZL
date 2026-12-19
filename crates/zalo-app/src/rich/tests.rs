@@ -538,69 +538,6 @@ fn decode_entities_co_ban() {
     assert_eq!(decode_entities("&nope;"), "&nope;");
 }
 
-// ---------------------------------------------------------------------------
-// Fallback ảnh thiếu + banner theo theme
-// ---------------------------------------------------------------------------
-
-#[test]
-fn fallback_image_lay_anh_block_dau_tien() {
-    let blocks = vec![
-        RichBlock::Paragraph(RichInline::from_text("không phải ảnh")),
-        RichBlock::Image {
-            url: "https://cdn.zadn.vn/one.jpg".into(),
-            alt: "một".into(),
-        },
-        RichBlock::Image {
-            url: "https://cdn.zadn.vn/two.jpg".into(),
-            alt: String::new(),
-        },
-    ];
-    assert_eq!(
-        fallback_image(&blocks).as_deref(),
-        Some("https://cdn.zadn.vn/one.jpg")
-    );
-    // Không có ảnh nào → None → UI render fallback sạch (ẩn banner).
-    assert_eq!(fallback_image(&[RichBlock::Heading(RichInline::from_text("a"))]), None);
-    assert_eq!(fallback_image(&[]), None);
-    // URL rỗng trong Image block không được chọn.
-    let empty_img = vec![RichBlock::Image {
-        url: String::new(),
-        alt: "x".into(),
-    }];
-    assert_eq!(fallback_image(&empty_img), None);
-}
-
-#[test]
-fn banner_theo_theme_dung_bien_the_dark() {
-    // Dark shell → ưu tiên biến thể dark; thiếu biến thể → banner thường.
-    assert_eq!(
-        banner_for_theme(
-            "https://cdn.zadn.vn/light.jpg",
-            Some("https://cdn.zadn.vn/dark.jpg".into()),
-            true
-        ),
-        "https://cdn.zadn.vn/dark.jpg"
-    );
-    assert_eq!(
-        banner_for_theme("https://cdn.zadn.vn/light.jpg", None, true),
-        "https://cdn.zadn.vn/light.jpg"
-    );
-    // Theme sáng (nếu sau này có) → luôn banner thường.
-    assert_eq!(
-        banner_for_theme(
-            "https://cdn.zadn.vn/light.jpg",
-            Some("https://cdn.zadn.vn/dark.jpg".into()),
-            false
-        ),
-        "https://cdn.zadn.vn/light.jpg"
-    );
-    // Biến thể dark chỉ là chuỗi trống → coi như không có.
-    assert_eq!(
-        banner_for_theme("light.jpg", Some("  ".into()), true),
-        "light.jpg"
-    );
-}
-
 #[test]
 fn parse_zinstant_html_anh_boc_trong_link_khong_mat() {
     // Mẫu template phổ biến: banner/ảnh quảng cáo bọc trong <a> click được.

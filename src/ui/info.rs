@@ -352,7 +352,6 @@ pub struct InfoPanelView {
     group_link: String,
     group_link_busy: bool,
     group_link_tid: String,
-    poll_hyd_key: String,
     last_tid: String,
     last_lang: Lang,
     _subs: Vec<Subscription>,
@@ -455,7 +454,6 @@ impl InfoPanelView {
             group_link: String::new(),
             group_link_busy: false,
             group_link_tid: String::new(),
-            poll_hyd_key: String::new(),
             last_tid: String::new(),
             last_lang: lang,
             _subs: subs,
@@ -1321,7 +1319,6 @@ impl Render for InfoPanelView {
             todo_loading,
             messages,
             info_tab,
-            poll_cache,
             saved_files,
             downloading_files,
             is_leader,
@@ -1360,7 +1357,6 @@ impl Render for InfoPanelView {
                 s.todo_loading,
                 s.messages.clone(),
                 s.info_tab,
-                s.poll_cache.clone(),
                 s.saved_files.clone(),
                 s.downloading_files.clone(),
                 is_leader,
@@ -2538,226 +2534,7 @@ impl Render for InfoPanelView {
             body = body.child(pin_sec);
         }
 
-        // 6) BÌNH CHỌN (Group only)
-        if is_group {
-            let raw_polls = api::polls_for_thread(&tid);
-            let mut need_hyd = Vec::new();
-            let polls: Vec<(api::PollInfo, i64)> = raw_polls
-                .into_iter()
-                .map(|e| {
-                    let p = if let Some(cached) = poll_cache.get(&e.poll.poll_id) {
-                        let mut merged = cached.clone();
-                        if merged.question.trim().is_empty() {
-                            merged.question = e.poll.question.clone();
-                        }
-                        let opt_sum: i64 = merged.options.iter().map(|o| o.votes).sum();
-                        merged.total_votes = merged.total_votes.max(opt_sum);
-                        merged
-                    } else {
-                        if e.poll.poll_id > 0
-                            && (e.poll.question.trim().is_empty()
-                                || e.poll.options.is_empty()
-                                || e.poll.total_votes == 0)
-                        {
-                            need_hyd.push(e.poll.poll_id);
-                        }
-                        e.poll
-                    };
-                    (p, e.ts)
-                })
-                .collect();
-
-            if !need_hyd.is_empty() {
-                let hkey = format!("{tid}:{}", need_hyd.len());
-                if self.poll_hyd_key != hkey {
-                    self.poll_hyd_key = hkey;
-                    let st_hyd = self.store.clone();
-                    cx.spawn(async move |_, cx| {
-                        let fresh_list = spawn_bg(async move {
-                            let mut out = Vec::new();
-                            for pid in need_hyd.into_iter().take(12) {
-                                if let Ok(fresh) = api::poll_detail(pid).await {
-                                    out.push((pid, fresh));
-                                }
-                            }
-                            out
-                        })
-                        .await
-                        .unwrap_or_default();
-                        if !fresh_list.is_empty() {
-                            st_hyd.update(cx, |s, cx| {
-                                for (pid, p) in fresh_list {
-                                    s.poll_cache.insert(pid, p);
-                                }
-                                cx.notify();
-                            });
-                        }
-                    })
-                    .detach();
-                }
-            }
-
-            let st_cpoll = self.store.clone();
-            let create_poll_btn = div()
-                .id("info-create-poll-btn")
-                .h(px(24.0))
-                .px(px(8.0))
-                .rounded(px(6.0))
-                .bg(pal.accent_soft)
-                .border_1()
-                .border_color(pal.accent)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(pal.accent_fg)
-                .cursor_pointer()
-                .hover(move |s| s.bg(pal.accent).text_color(pal.accent_ink))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    st_cpoll.update(cx, |s, cx| {
-                        s.poll_prefill = None;
-                        s.poll_modal_open = true;
-                        cx.notify();
-                    });
-                })
-                .child(t(lang, "+ Tạo", "+ New"))
-                .into_any_element();
-
-            let mut poll_sec = div()
-                .pb(px(10.0))
-                .border_b_1()
-                .border_color(pal.border)
-                .flex()
-                .flex_col()
-                .gap(px(7.0))
-                .child(make_sec_head(
-                    "polls",
-                    format!("{} ({})", t(lang, "Bình chọn", "Polls"), polls.len()),
-                    Some(create_poll_btn),
-                    false,
-                    cx,
-                ));
-
-            if !is_closed("polls") {
-                if polls.is_empty() {
-                    poll_sec = poll_sec.child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(pal.muted)
-                            .child(t(
-                                lang,
-                                "Chưa có bình chọn nào trong nhóm.",
-                                "No polls in this group yet.",
-                            )),
-                    );
-                } else {
-                    for (pi, (p, p_ts)) in polls.iter().enumerate() {
-                        let st_open = self.store.clone();
-                        let st_ctx = self.store.clone();
-                        let p_click = p.clone();
-                        let p_ctx = p.clone();
-                        let ts_v = *p_ts;
-                        let votes = p
-                            .total_votes
-                            .max(p.options.iter().map(|o| o.votes).sum::<i64>());
-                        let q_disp = if p.question.trim().is_empty() {
-                            format!("{} #{}", t(lang, "Bình chọn", "Poll"), p.poll_id)
-                        } else {
-                            p.question.clone()
-                        };
-
-                        poll_sec = poll_sec.child(
-                            div()
-                                .id(SharedString::from(format!("info-poll-{pi}")))
-                                .w_full()
-                                .px(px(9.0))
-                                .py(px(7.0))
-                                .rounded(px(9.0))
-                                .bg(pal.surface2)
-                                .border_1()
-                                .border_color(pal.border)
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(pal.surface3))
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    move |ev: &MouseDownEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        st_ctx.update(cx, |s, cx| {
-                                            s.close_popovers();
-                                            s.side_ctx = Some(SideCtxMenu {
-                                                target: SideCtxTarget::Poll {
-                                                    poll: p_ctx.clone(),
-                                                    ts: ts_v,
-                                                },
-                                                x: f32::from(ev.position.x) as f64,
-                                                y: f32::from(ev.position.y) as f64,
-                                            });
-                                            cx.notify();
-                                        });
-                                    },
-                                )
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    social_actions::open_poll_detail(
-                                        st_open.clone(),
-                                        api::PollModalState {
-                                            poll: p_click.clone(),
-                                            msg: api::Message::default(),
-                                            creator: String::new(),
-                                        },
-                                        cx,
-                                    );
-                                })
-                                .child(icon(IconKind::Poll, 15.0, pal.accent_fg))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .flex()
-                                        .flex_col()
-                                        .child(
-                                            div()
-                                                .text_size(px(12.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(pal.text)
-                                                .truncate()
-                                                .child(q_disp),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(6.0))
-                                                .text_size(px(10.5))
-                                                .text_color(pal.muted)
-                                                .child(format!(
-                                                    "{votes} {}",
-                                                    t(lang, "phiếu", "votes")
-                                                ))
-                                                .when(p.closed, |el| {
-                                                    el.child(
-                                                        div()
-                                                            .text_color(pal.danger)
-                                                            .child(t(lang, "Đã khoá", "Closed")),
-                                                    )
-                                                }),
-                                        ),
-                                )
-                                .child(icon(IconKind::ChevronRight, 12.0, pal.muted)),
-                        );
-                    }
-                }
-            }
-            body = body.child(poll_sec);
-        }
-
-        // 7) NHẮC HẸN (Collapsible — đồng bộ nút `+ Tạo` mở popup riêng giống Bình chọn)
+        // 6) NHẮC HẸN (Collapsible — nút `+ Tạo` mở popup riêng)
         {
             let st_crem = self.store.clone();
             let create_rem_btn = div()
@@ -2934,7 +2711,7 @@ impl Render for InfoPanelView {
             body = body.child(rem_sec);
         }
 
-        // 8) TO-DO (Giao việc — đồng bộ nút `+ Tạo` mở popup riêng giống Bình chọn & Nhắc hẹn)
+        // 7) TO-DO (Giao việc — đồng bộ nút `+ Tạo` mở popup riêng giống Nhắc hẹn)
         {
             let st_td_ref = self.store.clone();
             let st_ctodo = self.store.clone();
@@ -3093,7 +2870,7 @@ impl Render for InfoPanelView {
             body = body.child(todo_sec);
         }
 
-        // 9) THIẾT LẬP BẢO MẬT (Tin nhắn tự xoá + Ẩn trò chuyện)
+        // 8) THIẾT LẬP BẢO MẬT (Tin nhắn tự xoá + Ẩn trò chuyện)
         {
             let mut sec_security = div()
                 .pb(px(10.0))
@@ -3287,7 +3064,7 @@ impl Render for InfoPanelView {
             body = body.child(sec_security);
         }
 
-        // 10) DANGER ZONE (Xoá lịch sử, Rời nhóm / Giải tán / Huỷ kết bạn / Chặn)
+        // 9) DANGER ZONE (Xoá lịch sử, Rời nhóm / Giải tán / Huỷ kết bạn / Chặn)
         {
             let _ = &my_uid;
             let mut danger = div().flex().flex_col().gap(px(6.0));

@@ -48,9 +48,7 @@ impl Drop for InstanceGuard {
 /// - `None`: đã có một instance Zalux khác đang chạy và đã được yêu cầu nổi cửa sổ lên;
 ///   caller nên thoát tiến trình hiện tại với mã 0.
 pub fn acquire_or_activate() -> Option<InstanceGuard> {
-    if std::env::var("ZALUX_ALLOW_MULTI_INSTANCE").ok().as_deref() == Some("1")
-        || crate::selftest::is_headless_self_test()
-    {
+    if std::env::var("ZALUX_ALLOW_MULTI_INSTANCE").ok().as_deref() == Some("1") {
         return Some(InstanceGuard {
             #[cfg(unix)]
             socket_path: None,

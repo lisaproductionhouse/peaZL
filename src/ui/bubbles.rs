@@ -1,11 +1,11 @@
 //! Toàn bộ bong bóng tin nhắn thuần GPUI (`render_message_row`) cùng các hàm phân tích thuần
-//! (`quote_of`, `poll_of`, `sticker_url_hint`, `parse_bank_syntax`, `parse_lat_lon`,
+//! (`quote_of`, `sticker_url_hint`, `parse_lat_lon`,
 //! `recalled_orig_text`, `reminder_of`, `decor_class_of`, `sender_avatar_src`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use gpui::prelude::*;
@@ -33,12 +33,11 @@ use crate::ui::icons::{IconKind, icon};
 use crate::ui::media as m;
 use crate::ui::reaction::{render_heart_bursts, render_reaction_pills};
 use crate::ui::link_preview::{extract_first_url, render_link_preview_card};
-use crate::ui::rich::render_rich_card;
 use crate::ui::rows::Row;
 use crate::ui::theme::{Palette, hex, hexa, msg_font_px};
 
 // ---------------------------------------------------------------------------
-// Bộ nhớ đệm UI nhẹ (trạng thái mở rộng tin thu hồi, tra cứu file đĩa, poll fetch)
+// Bộ nhớ đệm UI nhẹ (trạng thái mở rộng tin thu hồi, tra cứu file đĩa)
 // ---------------------------------------------------------------------------
 
 fn recalled_expanded() -> &'static RwLock<HashSet<String>> {
@@ -51,45 +50,11 @@ fn file_disk_checked() -> &'static RwLock<HashSet<String>> {
     SET.get_or_init(|| RwLock::new(HashSet::new()))
 }
 
-fn poll_fetched_once() -> &'static RwLock<HashSet<i64>> {
-    static SET: OnceLock<RwLock<HashSet<i64>>> = OnceLock::new();
-    SET.get_or_init(|| RwLock::new(HashSet::new()))
-}
-
-const MAX_BANKCARD_CACHE_ENTRIES: usize = 256;
-
-fn bankcard_cache() -> &'static RwLock<HashMap<String, Option<BankCardInfo>>> {
-    static MAP: OnceLock<RwLock<HashMap<String, Option<BankCardInfo>>>> = OnceLock::new();
-    MAP.get_or_init(|| RwLock::new(HashMap::new()))
-}
-
-fn bankcard_inflight() -> &'static RwLock<HashSet<String>> {
-    static SET: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
-    SET.get_or_init(|| RwLock::new(HashSet::new()))
-}
-
-fn poll_voter_fetched() -> &'static Mutex<HashSet<String>> {
-    static SET: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    SET.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
 pub fn clear_bubble_static_caches() {
     if let Ok(mut g) = recalled_expanded().write() {
         g.clear();
     }
     if let Ok(mut g) = file_disk_checked().write() {
-        g.clear();
-    }
-    if let Ok(mut g) = poll_fetched_once().write() {
-        g.clear();
-    }
-    if let Ok(mut g) = bankcard_cache().write() {
-        g.clear();
-    }
-    if let Ok(mut g) = bankcard_inflight().write() {
-        g.clear();
-    }
-    if let Ok(mut g) = poll_voter_fetched().lock() {
         g.clear();
     }
 }
@@ -472,283 +437,6 @@ fn lat_lon_to_tile(lat: f64, lon: f64, z: u32) -> (i32, i32) {
     (xf.floor() as i32, yf.floor() as i32)
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct BankCardInfo {
-    pub bin: String,
-    pub short_name: String,
-    pub bank_name: String,
-    pub account_no: String,
-    pub holder: String,
-}
-
-impl BankCardInfo {
-    /// Sinh mã QR chuyển khoản (chuẩn EMVCo NAPAS 247, gắn logo Zalux ở tâm) 100% OFFLINE
-    /// thành `data:image/png;base64,...` (không gửi số tài khoản hay tên chủ thẻ ra máy chủ ngoài).
-    pub fn bank_qr_url(&self) -> String {
-        if self.bin.is_empty() || self.account_no.is_empty() {
-            return String::new();
-        }
-        crate::app::bank_qr::bank_qr_png_data_uri(&self.bin, &self.account_no)
-    }
-}
-
-const VN_BANKS: &[(&str, &str, &str, &[&str])] = &[
-    ("970436", "VCB", "Vietcombank", &["vcb", "vietcombank"]),
-    ("970407", "TCB", "Techcombank", &["tcb", "techcombank"]),
-    ("970416", "ACB", "Ngân hàng ACB", &["acb"]),
-    ("970422", "MB", "MB Bank", &["mb", "mbbank", "mb bank"]),
-    ("970418", "BIDV", "BIDV", &["bidv"]),
-    ("970415", "VTB", "VietinBank", &["vtb", "vietinbank", "vietin"]),
-    ("970432", "VPB", "VPBank", &["vpb", "vpbank"]),
-    ("970423", "TPB", "TPBank", &["tpb", "tpbank"]),
-    ("970403", "STB", "Sacombank", &["stb", "sacombank"]),
-    ("970437", "HDB", "HDBank", &["hdb", "hdbank"]),
-    ("970441", "VIB", "VIB", &["vib"]),
-    ("970443", "SHB", "SHB", &["shb"]),
-    ("970448", "OCB", "OCB", &["ocb"]),
-    ("970426", "MSB", "MSB", &["msb", "maritimebank"]),
-    ("970440", "SEAB", "SeABank", &["seab", "seabank"]),
-    ("970405", "AGR", "Agribank", &["agr", "agribank"]),
-    ("970429", "SCB", "SCB", &["scb"]),
-    ("970431", "EIB", "Eximbank", &["eib", "eximbank"]),
-    ("970449", "LPB", "LPBank", &["lpb", "lpbank", "lienvietpostbank"]),
-    ("970428", "NAB", "Nam A Bank", &["nab", "namabank"]),
-    ("970425", "ABB", "ABBank", &["abb", "abbank"]),
-    ("970409", "BAB", "Bac A Bank", &["bab", "bacabank"]),
-    ("970406", "DAB", "DongA Bank", &["dab", "dongabank"]),
-    ("970438", "BVB", "BaoViet Bank", &["bvb", "baovietbank"]),
-    ("970414", "OJB", "OceanBank", &["oceanbank"]),
-    ("970419", "NCB", "NCB", &["ncb"]),
-    ("970446", "COOP", "Co-opBank", &["coopbank"]),
-    ("546034", "CAKE", "CAKE by VPBank", &["cake"]),
-    ("546035", "UBANK", "Ubank by VPBank", &["ubank"]),
-    ("963388", "TIMO", "Timo Digital Bank", &["timo"]),
-];
-
-fn lookup_bank_by_bin(bin: &str) -> Option<(&'static str, &'static str)> {
-    let b = bin.trim();
-    VN_BANKS
-        .iter()
-        .find(|&&(code, _, _, _)| code == b)
-        .map(|&(_, short, full, _)| (short, full))
-}
-
-fn decode_basic_html_entities(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&nbsp;", " ")
-        .trim()
-        .to_string()
-}
-
-/// Giải mã HTML template `zinstant.bankcard` thành [`BankCardInfo`].
-pub fn parse_bankcard_html(html: &str) -> Option<BankCardInfo> {
-    let extract_by_marker = |needle: &str| -> String {
-        let Some(pos) = html.find(needle) else {
-            return String::new();
-        };
-        let after = &html[pos + needle.len()..];
-        let Some(gt) = after.find('>') else {
-            return String::new();
-        };
-        let rest = &after[gt + 1..];
-        let end = rest.find('<').unwrap_or(rest.len());
-        decode_basic_html_entities(&rest[..end])
-    };
-    let bin = extract_by_marker("id=\"bank_bin\"");
-    let number = extract_by_marker("number_text");
-    let mut name = extract_by_marker("bank_info");
-    if name.is_empty() {
-        name = extract_by_marker("normal_text");
-    }
-    let mut holder = extract_by_marker("account_name");
-    if holder.is_empty() {
-        holder = extract_by_marker("owner_name");
-    }
-    if holder.is_empty() {
-        holder = extract_by_marker("holder_name");
-    }
-    if !bin.is_empty() || !number.is_empty() {
-        let (short, fallback_name) =
-            lookup_bank_by_bin(&bin).unwrap_or(("BANK", tr("Ngân hàng", "Bank")));
-        let bank_name = if name.is_empty() {
-            fallback_name.to_string()
-        } else {
-            name
-        };
-        return Some(BankCardInfo {
-            bin,
-            short_name: short.to_string(),
-            bank_name,
-            account_no: number,
-            holder,
-        });
-    }
-    // Fallback cuối: nếu template đổi tên class, trích text trần để nhận diện cú pháp ngân hàng.
-    let mut plain = String::with_capacity(html.len().min(512));
-    let mut in_tag = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => {
-                in_tag = true;
-                plain.push('\n');
-            }
-            '>' => in_tag = false,
-            _ if !in_tag => plain.push(ch),
-            _ => {}
-        }
-        if plain.len() >= 512 {
-            break;
-        }
-    }
-    parse_bank_syntax(&decode_basic_html_entities(&plain))
-}
-
-#[derive(Clone)]
-enum BankCardLoad {
-    Loading,
-    Ready(BankCardInfo),
-    Failed,
-}
-
-fn resolve_bankcard_for_store(
-    store: &Entity<AppStore>,
-    data_url: &str,
-    cx: &mut App,
-) -> BankCardLoad {
-    let url = data_url.trim();
-    if url.is_empty() {
-        return BankCardLoad::Failed;
-    }
-    let (logged_in, sess_gen) = {
-        let s = store.read(cx);
-        (s.logged_in, s.session_gen)
-    };
-    if !logged_in {
-        return BankCardLoad::Failed;
-    }
-    if let Ok(cache) = bankcard_cache().read() {
-        if let Some(entry) = cache.get(url) {
-            return match entry {
-                Some(info) => BankCardLoad::Ready(info.clone()),
-                None => BankCardLoad::Failed,
-            };
-        }
-    }
-    let should_spawn = bankcard_inflight()
-        .write()
-        .map(|mut set| set.insert(url.to_string()))
-        .unwrap_or(false);
-    if should_spawn {
-        let url_bg = url.to_string();
-        let url_key = url.to_string();
-        let weak = store.downgrade();
-        cx.spawn(async move |cx: &mut AsyncApp| {
-            let parsed = spawn_bg(async move {
-                let html =
-                    zalo_app::rich::fetch_zinstant_payload(&url_bg, &api::rich_cache_dir())
-                        .await
-                        .ok()?;
-                parse_bankcard_html(&html)
-            })
-            .await
-            .ok()
-            .flatten();
-            let _ = weak.update(cx, |s, cx| {
-                if s.session_gen == sess_gen && s.logged_in {
-                    if let Ok(mut cache) = bankcard_cache().write() {
-                        if cache.len() >= MAX_BANKCARD_CACHE_ENTRIES && !cache.contains_key(&url_key)
-                        {
-                            if let Some(evict_k) = cache.keys().next().cloned() {
-                                cache.remove(&evict_k);
-                            }
-                        }
-                        cache.insert(url_key.clone(), parsed);
-                    }
-                    if let Ok(mut set) = bankcard_inflight().write() {
-                        set.remove(&url_key);
-                    }
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-    BankCardLoad::Loading
-}
-
-/// Nhận diện cú pháp tài khoản ngân hàng Việt Nam trong tin text.
-pub fn parse_bank_syntax(text: &str) -> Option<BankCardInfo> {
-    let trimmed = text.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 260
-        || trimmed.contains("http://")
-        || trimmed.contains("https://")
-    {
-        return None;
-    }
-    let mut found_bank: Option<(&'static str, &'static str, &'static str)> = None;
-    let mut found_acc: Option<String> = None;
-    let mut holder_lines: Vec<String> = Vec::new();
-
-    for (line_idx, raw_line) in trimmed.lines().enumerate() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let mut line_had = false;
-        let low_line = line.to_ascii_lowercase();
-        if found_bank.is_none() {
-            for &(bin, short, full, aliases) in VN_BANKS {
-                let matched = aliases.iter().any(|al| {
-                    low_line
-                        .split(|c: char| !c.is_ascii_alphanumeric())
-                        .any(|tok| tok == *al)
-                        || (al.contains(' ') && low_line.contains(al))
-                });
-                if matched {
-                    found_bank = Some((bin, short, full));
-                    line_had = true;
-                    break;
-                }
-            }
-        }
-        if found_acc.is_none() {
-            for tok in line.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')) {
-                let digits: String = tok.chars().filter(|c| c.is_ascii_digit()).collect();
-                if (5..=20).contains(&digits.len()) && !tok.contains(':') {
-                    found_acc = Some(digits);
-                    line_had = true;
-                    break;
-                }
-            }
-        }
-        if !line_had && line_idx > 0 && holder_lines.is_empty() {
-            let clean = line
-                .trim_start_matches(|c: char| matches!(c, '-' | ':' | '•' | ' '))
-                .trim();
-            if (3..=56).contains(&clean.len())
-                && clean.chars().all(|c| c.is_alphabetic() || c.is_whitespace())
-            {
-                holder_lines.push(clean.to_string());
-            }
-        }
-    }
-
-    let (bin, short, full) = found_bank?;
-    let acc = found_acc?;
-    Some(BankCardInfo {
-        bin: bin.to_string(),
-        short_name: short.to_string(),
-        bank_name: full.to_string(),
-        account_no: acc,
-        holder: holder_lines.into_iter().next().unwrap_or_default(),
-    })
-}
-
 /// Nhận diện tin nhắn chữ kèm Style / Typo của Zalo (`propertyExt.ext.decorInfo`).
 pub fn decor_class_of(raw: &str) -> Option<&'static str> {
     let t = raw.trim_start();
@@ -817,45 +505,6 @@ fn urlencoding(s: &str) -> String {
         }
     }
     out
-}
-
-/// Phân tích bình chọn nhóm từ `m.raw`.
-pub fn poll_of(m: &api::Message) -> Option<api::PollInfo> {
-    let is_poll_kind = m.kind.to_lowercase().contains("poll");
-    let t = m.raw.trim_start();
-    if !t.starts_with('{') {
-        return None;
-    }
-    let v = serde_json::from_str::<Value>(&m.raw).ok()?;
-    let looks_poll = is_poll_kind
-        || v.get("poll_detail").is_some()
-        || v.get("pollDetail").is_some()
-        || v.get("poll_id").is_some()
-        || v.get("pollId").is_some();
-    if !looks_poll {
-        return None;
-    }
-    api::parse_poll_value(&v)
-}
-
-fn poll_creator_of(raw: &str) -> String {
-    let t = raw.trim_start();
-    let Ok(v) = serde_json::from_str::<Value>(t) else {
-        return String::new();
-    };
-    let params = v.get("params").cloned().unwrap_or_default();
-    let inner = if params.is_object() {
-        params
-    } else if let Some(s) = params.as_str() {
-        serde_json::from_str::<Value>(s).unwrap_or_default()
-    } else {
-        return String::new();
-    };
-    inner
-        .get("dName")
-        .and_then(|x| x.as_str())
-        .unwrap_or("")
-        .to_string()
 }
 
 pub fn sender_avatar_src(
@@ -1321,6 +970,21 @@ pub fn reminder_of(m: &api::Message, lang: Lang) -> Option<ReminderDetailState> 
     })
 }
 
+/// Bản sao tin có `m.rich` (ecard chào mừng / kết bạn…) với `text` thay bằng chữ thuần của model rich
+/// (ưu tiên bản đã hydrate trong cache) để hiện dạng dòng thông báo thay vì vẽ thẻ.
+fn with_rich_note_text(msg: &api::Message) -> api::Message {
+    let mut out = msg.clone();
+    if let Some(rich) = msg.rich.as_ref() {
+        let view =
+            crate::ui::rich::peek_hydrated_rich_for_msg(msg, rich).unwrap_or_else(|| rich.clone());
+        let plain = crate::ui::rich::rich_plain_text(&view);
+        if !plain.is_empty() {
+            out.text = plain.lines().collect::<Vec<_>>().join(" · ");
+        }
+    }
+    out
+}
+
 fn kind_fallback_text(kind: &str) -> String {
     match kind {
         "chat.ecard" => tr("Lời chào", "Greeting").to_string(),
@@ -1610,16 +1274,9 @@ pub fn render_message_row(
                     return render_system_note(store, &msg, chat_w, pal, lang, cx);
                 }
 
-                // Thẻ chào mừng Greeting Ecard: căn giữa cả dòng không bọc bong bóng thường.
-                if let Some(rich) = msg.rich.as_ref().filter(|r| r.greeting.is_some()) {
-                    return div()
-                        .w_full()
-                        .py(px(8.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(render_rich_card(store, &msg, rich, pal, window, cx))
-                        .into_any_element();
+                // Thẻ chào mừng (ecard kết bạn / sinh nhật): không vẽ thẻ, hiện dòng thông báo căn giữa.
+                if msg.rich.as_ref().is_some_and(|r| r.greeting.is_some()) {
+                    return render_system_note(store, &with_rich_note_text(&msg), chat_w, pal, lang, cx);
                 }
 
                 // Thẻ nhắc hẹn (`reminder_of`) — căn giữa dòng chat
@@ -1639,61 +1296,19 @@ pub fn render_message_row(
                         .and_then(sticker_url_hint)
                         .is_some());
 
-            // Thẻ Bình chọn nhóm (`poll_of`) — căn giữa toàn khung chat.
-            if !is_recalled && !is_masked_hidden && !is_e2ee && !is_sticker_row {
-                if let Some(poll) = poll_of(&msg) {
-                    return div()
-                        .w_full()
-                        .py(px(8.0))
-                        .px(px(16.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .w(px(400.0f32.min((chat_w - 32.0).max(240.0))))
-                                .max_w_full()
-                                .child(render_poll_bubble(
-                                    store,
-                                    poll,
-                                    &msg,
-                                    bubble_max_w,
-                                    pal,
-                                    lang,
-                                    cx,
-                                )),
-                        )
-                        .into_any_element();
-                }
+            // Thẻ sự kiện / kết bạn / chào mừng (`chat.ecard`) — không vẽ thẻ, căn giữa như badge hệ thống.
+            if !is_recalled && !is_masked_hidden && msg.kind == "chat.ecard" {
+                return render_system_note(store, &with_rich_note_text(&msg), chat_w, pal, lang, cx);
             }
 
-            // Thẻ sự kiện / kết bạn (`chat.ecard` không có greeting card) — căn giữa như badge hệ thống.
-            if !is_recalled
-                && !is_masked_hidden
-                && msg.kind == "chat.ecard"
-                && msg.rich.as_ref().is_none_or(|r| !r.renderable())
-            {
-                return render_system_note(store, &msg, chat_w, pal, lang, cx);
-            }
-
-            let is_poll = false;
-            let is_rich_card = !is_recalled
-                && !is_e2ee
-                && !is_sticker_row
-                && !is_poll
-                && msg.rich.as_ref().is_some_and(|r| r.renderable());
             let is_photo_album = !is_recalled
                 && !is_e2ee
                 && !is_sticker_row
-                && !is_poll
-                && !is_rich_card
                 && run.len() > 1
                 && msg.sticker.is_none();
             let is_single_media = !is_recalled
                 && !is_e2ee
                 && !is_sticker_row
-                && !is_poll
-                && !is_rich_card
                 && !is_photo_album
                 && msg
                     .attachment
@@ -1776,7 +1391,6 @@ pub fn render_message_row(
                     &member_index,
                     pal,
                     lang,
-                    window,
                     cx,
                 )
             };
@@ -1833,12 +1447,12 @@ pub fn render_message_row(
             // Nền bong bóng (tin đến `pal.surface2`, tin đi `pal.mine`,
             // và nền gradient nổi bật cho tin Kiểu chữ `decorInfo`).
             let decor_cls =
-                if !is_recalled && !is_e2ee && !is_sticker_row && !is_poll && !is_media_only {
+                if !is_recalled && !is_e2ee && !is_sticker_row && !is_media_only {
                 decor_class_of(&msg.raw)
             } else {
                 None
             };
-            let bubble_bg: Background = if is_sticker_row || is_poll || is_media_only {
+            let bubble_bg: Background = if is_sticker_row || is_media_only {
                 gpui::transparent_black().into()
             } else if let Some(dc) = decor_cls {
                 decor_bubble_background(dc, pal.is_dark)
@@ -1856,7 +1470,7 @@ pub fn render_message_row(
                 pal.danger
             } else if let Some(dc) = decor_cls {
                 decor_accent_color(dc)
-            } else if is_sticker_row || is_poll {
+            } else if is_sticker_row {
                 gpui::transparent_black()
             } else if is_media_only {
                 pal.border
@@ -1897,7 +1511,7 @@ pub fn render_message_row(
                 if is_flashing {
                     bubble_box = bubble_box.border_2().shadow_md();
                 }
-            } else if !is_sticker_row && !is_poll {
+            } else if !is_sticker_row {
                 bubble_box = bubble_box
                     .px(px(13.0))
                     .pt(px(8.0))
@@ -1999,7 +1613,7 @@ pub fn render_message_row(
                         .border_color(hexa(0xffffff, 0.14))
                         .child(footer),
                 );
-            } else if !is_poll && show_footer {
+            } else if show_footer {
                 bubble_box = bubble_box.child(footer);
             }
             if let Some(bursts) = render_heart_bursts(store, &msg, pal, cx) {
@@ -2785,7 +2399,6 @@ fn render_bubble_body(
     member_index: &api::GroupMemberIndex,
     pal: Palette,
     lang: Lang,
-    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     // 1. Tin đã thu hồi
@@ -2803,17 +2416,33 @@ fn render_bubble_body(
         }
     }
 
-    // 3. Bình chọn nhóm (Poll)
-    if let Some(poll) = poll_of(msg) {
-        return render_poll_bubble(store, poll, msg, bubble_max_w, pal, lang, cx);
-    }
-
-    // 4. Rich OA / ZInstant / Webcontent (trước attachment vì OA hay đính kèm link cũ)
+    // 3. Tin OA / ZNS / ZInstant: không vẽ thẻ, chỉ hiện chữ thuần rút từ model rich
+    //    (OTP, thông báo giao dịch… vẫn đọc được; liên kết của nút bấm được như văn bản thường).
     if let Some(rich) = msg.rich.as_ref().filter(|r| r.renderable()) {
-        return render_rich_card(store, msg, rich, pal, window, cx);
+        let view =
+            crate::ui::rich::peek_hydrated_rich_for_msg(msg, rich).unwrap_or_else(|| rich.clone());
+        let plain = crate::ui::rich::rich_plain_text(&view);
+        if !plain.is_empty() {
+            return div()
+                .max_w(px(inner_text_max_w))
+                .min_w(px(0.0))
+                .child(render_mention_rich_text(
+                    store,
+                    &plain,
+                    &[],
+                    member_index,
+                    font_px,
+                    inner_text_max_w,
+                    pal.text,
+                    pal,
+                    idx,
+                    cx,
+                ))
+                .into_any_element();
+        }
     }
 
-    // 5. Cụm ảnh Album (nhiều ảnh liên tiếp hoặc cùng group_layout_id)
+    // 4. Cụm ảnh Album (nhiều ảnh liên tiếp hoặc cùng group_layout_id)
     if run.len() > 1 {
         let photos: Vec<api::Message> = {
             let s = store.read(cx);
@@ -2835,7 +2464,7 @@ fn render_bubble_body(
         }
     }
 
-    // 6. Tệp đính kèm (Ảnh / GIF / Video / File / Voice / Location / Link / Contact / Call)
+    // 5. Tệp đính kèm (Ảnh / GIF / Video / File / Voice / Location / Link / Contact / Call)
     if let Some(att) = msg.attachment.as_ref() {
         match att.kind.as_str() {
             "image" | "gif" | "video" => {
@@ -2919,9 +2548,6 @@ fn render_bubble_body(
             "contact" => {
                 return render_contact_bubble(store, msg, att, pal, lang, cx);
             }
-            "bank" => {
-                return render_zinstant_bank_bubble(store, att, pal, lang, cx);
-            }
             "call" => {
                 return render_call_bubble(msg, att, is_group, pal, lang);
             }
@@ -2929,12 +2555,12 @@ fn render_bubble_body(
         }
     }
 
-    // 7. ZStyle / RTF Document (`m.rtf`)
+    // 6. ZStyle / RTF Document (`m.rtf`)
     if let Some(doc) = msg.rtf.as_ref().filter(|d| d.is_renderable()) {
         return render_rtf_document(store, doc, font_px, inner_text_max_w, pal, lang, cx);
     }
 
-    // 8. Văn bản thường + @mentions + Zalo emoji sprites + link clickable + link preview + bank card
+    // 7. Văn bản thường + @mentions + Zalo emoji sprites + link clickable + link preview
     let text = if msg.text.trim().is_empty()
         || (!msg.kind.is_empty() && msg.kind != "webchat" && api::looks_like_raw_json(&msg.text))
     {
@@ -2973,9 +2599,7 @@ fn render_bubble_body(
         cx,
     ));
 
-    if let Some(bank) = parse_bank_syntax(&text) {
-        col = col.child(render_bank_card(store, &bank, pal, lang, cx));
-    } else if let Some(first_url) = extract_first_url(&text) {
+    if let Some(first_url) = extract_first_url(&text) {
         col = col.child(render_link_preview_card(
             store,
             &first_url,
@@ -4617,345 +4241,6 @@ fn render_contact_bubble(
 }
 
 // ---------------------------------------------------------------------------
-// Bank Card Bubble (ZInstant `zinstant.bankcard` + QR chuyển khoản từ text)
-// ---------------------------------------------------------------------------
-
-fn render_zinstant_bank_bubble(
-    store: &Entity<AppStore>,
-    att: &api::Attachment,
-    pal: Palette,
-    lang: Lang,
-    cx: &mut App,
-) -> AnyElement {
-    let fallback_parsed = parse_bank_syntax(&att.detail);
-    match resolve_bankcard_for_store(store, &att.url, cx) {
-        BankCardLoad::Ready(info) => render_bank_card(store, &info, pal, lang, cx),
-        BankCardLoad::Loading => {
-            if let Some(info) = fallback_parsed {
-                return render_bank_card(store, &info, pal, lang, cx);
-            }
-            div()
-                .w(px(286.0))
-                .max_w_full()
-                .p(px(10.0))
-                .rounded(px(11.0))
-                .bg(if pal.is_dark {
-                    hexa(0x0b1628, 0.72)
-                } else {
-                    hex(0xeff6ff)
-                })
-                .border_1()
-                .border_color(hexa(0x0068ff, if pal.is_dark { 0.30 } else { 0.22 }))
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    div()
-                        .size(px(34.0))
-                        .rounded(px(8.0))
-                        .bg(pal.accent_soft)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_shrink_0()
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(pal.accent_fg)
-                        .child("QR"),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(pal.text)
-                                .child(t(lang, "Tài khoản ngân hàng", "Bank account")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(pal.muted)
-                                .child(t(
-                                    lang,
-                                    "Đang tải thông tin chuyển khoản…",
-                                    "Loading transfer details…",
-                                )),
-                        ),
-                )
-                .into_any_element()
-        }
-        BankCardLoad::Failed => {
-            if let Some(info) = fallback_parsed {
-                return render_bank_card(store, &info, pal, lang, cx);
-            }
-            let detail_txt = if !att.detail.trim().is_empty()
-                && !api::looks_like_raw_json(att.detail.trim())
-            {
-                att.detail.trim().to_string()
-            } else {
-                t(
-                    lang,
-                    "Không tải được thẻ tài khoản (đã hết hạn hoặc lỗi mạng)",
-                    "Could not load bank card details",
-                )
-                .to_string()
-            };
-            div()
-                .w(px(286.0))
-                .max_w_full()
-                .p(px(10.0))
-                .rounded(px(11.0))
-                .bg(pal.surface2)
-                .border_1()
-                .border_color(pal.border_strong)
-                .flex()
-                .flex_col()
-                .gap(px(3.0))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text)
-                        .child(t(lang, "Tài khoản ngân hàng", "Bank account")),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(pal.muted)
-                        .child(detail_txt),
-                )
-                .into_any_element()
-        }
-    }
-}
-
-fn render_bank_card(
-    store: &Entity<AppStore>,
-    bank: &BankCardInfo,
-    pal: Palette,
-    lang: Lang,
-    cx: &mut App,
-) -> AnyElement {
-    let qr_url = bank.bank_qr_url();
-    let seed = hash_u64(&format!("{}-{}-{}", bank.bin, bank.account_no, bank.holder));
-    let st_cp = store.clone();
-    let st_cp_all = store.clone();
-    let acc_copy = bank.account_no.clone();
-    let full_copy = if bank.holder.trim().is_empty() {
-        format!("{} {}", bank.short_name, bank.account_no)
-    } else {
-        format!("{} {} - {}", bank.short_name, bank.account_no, bank.holder.trim())
-    };
-
-    let card_bg = if pal.is_dark {
-        linear_gradient(
-            150.0,
-            linear_color_stop(hexa(0x0c1b33, 0.92), 0.0),
-            linear_color_stop(hexa(0x0a1324, 0.96), 1.0),
-        )
-    } else {
-        linear_gradient(
-            150.0,
-            linear_color_stop(hex(0xeff6ff), 0.0),
-            linear_color_stop(hex(0xe0eeff), 1.0),
-        )
-    };
-
-    let head = div()
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .child(
-            div()
-                .px(px(7.0))
-                .py(px(3.0))
-                .rounded(px(6.0))
-                .bg(pal.accent)
-                .text_size(px(10.5))
-                .font_weight(FontWeight::BOLD)
-                .text_color(pal.accent_ink)
-                .flex_shrink_0()
-                .child(bank.short_name.clone()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text)
-                        .truncate()
-                        .child(bank.bank_name.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(pal.muted)
-                        .child(t(lang, "Chuyển khoản nhanh QR", "Quick QR Transfer")),
-                ),
-        );
-
-    let mut body = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(10.0))
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(px(2.5))
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(pal.muted)
-                        .child(t(lang, "Số tài khoản", "Account number")),
-                )
-                .child(
-                    div()
-                        .text_size(px(15.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(pal.text)
-                        .child(bank.account_no.clone()),
-                )
-                .when(!bank.holder.trim().is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(pal.text2)
-                            .truncate()
-                            .child(bank.holder.trim().to_string()),
-                    )
-                }),
-        );
-
-    if !qr_url.is_empty() {
-        let st_lb = store.clone();
-        let q = qr_url.clone();
-        body = body.child(
-            div()
-                .id(ElementId::Name(SharedString::from(format!("bnk-qr-{seed:x}"))))
-                .cursor_pointer()
-                .rounded(px(8.0))
-                .overflow_hidden()
-                .bg(hex(0xffffff))
-                .p(px(4.0))
-                .border_1()
-                .border_color(hexa(0x0f172a, 0.08))
-                .flex_shrink_0()
-                .tooltip(move |window, cx| {
-                    Tooltip::new(t(lang, "Phóng to mã QR để quét", "Enlarge QR code to scan"))
-                        .build(window, cx)
-                })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    chat_actions::open_media_lightbox(
-                        st_lb.clone(),
-                        LightboxItem::photo(q.clone()),
-                        cx,
-                    );
-                })
-                .child(render_async_img(store, &qr_url, 180, 0, 82.0, 82.0, 5.0, pal, cx)),
-        );
-    }
-
-    let acts = div()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .pt(px(7.0))
-        .border_t_1()
-        .border_color(hexa(0x0068ff, if pal.is_dark { 0.22 } else { 0.16 }))
-        .child(
-            div()
-                .id(ElementId::Name(SharedString::from(format!("bnk-cp-{seed:x}"))))
-                .flex_1()
-                .py(px(5.5))
-                .px(px(8.0))
-                .rounded(px(7.5))
-                .bg(pal.accent)
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(5.0))
-                .text_size(px(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(pal.accent_ink)
-                .cursor_pointer()
-                .hover(move |s| s.bg(pal.accent2))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    chat_actions::copy_text(st_cp.clone(), acc_copy.clone(), cx);
-                })
-                .child(icon(IconKind::Copy, 11.5, pal.accent_ink))
-                .child(t(lang, "Chép STK", "Copy account")),
-        )
-        .child(
-            div()
-                .id(ElementId::Name(SharedString::from(format!("bnk-cpa-{seed:x}"))))
-                .flex_1()
-                .py(px(5.5))
-                .px(px(8.0))
-                .rounded(px(7.5))
-                .bg(if pal.is_dark {
-                    hexa(0xffffff, 0.08)
-                } else {
-                    hexa(0xffffff, 0.85)
-                })
-                .border_1()
-                .border_color(hexa(0x0068ff, if pal.is_dark { 0.24 } else { 0.18 }))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(5.0))
-                .text_size(px(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(pal.text)
-                .cursor_pointer()
-                .hover(move |s| s.bg(pal.accent_soft))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    chat_actions::copy_text(st_cp_all.clone(), full_copy.clone(), cx);
-                })
-                .child(t(lang, "Chép tất cả", "Copy all")),
-        );
-
-    div()
-        .w(px(300.0))
-        .max_w_full()
-        .mt(px(2.0))
-        .p(px(11.0))
-        .rounded(px(12.0))
-        .bg(card_bg)
-        .border_1()
-        .border_color(hexa(0x0068ff, if pal.is_dark { 0.32 } else { 0.24 }))
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(head)
-        .child(body)
-        .child(acts)
-        .into_any_element()
-}
-
-// ---------------------------------------------------------------------------
 // Call Bubble (1-1 & Nhóm — chỉ hiển thị nhật ký cuộc gọi; peaZL không hỗ trợ gọi nên không có nút gọi lại)
 // ---------------------------------------------------------------------------
 
@@ -5066,353 +4351,6 @@ fn render_call_bubble(
                             .child(format!("· {dur}")),
                     )
                 }),
-        )
-        .into_any_element()
-}
-
-// ---------------------------------------------------------------------------
-// Poll Bubble (đọc trực tiếp `store.poll_cache` + quick vote + Xem chi tiết)
-// ---------------------------------------------------------------------------
-
-fn render_poll_bubble(
-    store: &Entity<AppStore>,
-    initial: api::PollInfo,
-    msg: &api::Message,
-    bubble_max_w: f32,
-    pal: Palette,
-    lang: Lang,
-    cx: &mut App,
-) -> AnyElement {
-    let pid = initial.poll_id;
-    if pid > 0 {
-        let should_fetch = poll_fetched_once()
-            .write()
-            .map(|mut s| s.insert(pid))
-            .unwrap_or(false);
-        if should_fetch {
-            social_actions::poll_refresh_cache(store.clone(), pid, cx);
-        }
-    }
-
-    let cur = store
-        .read(cx)
-        .poll_cache
-        .get(&pid)
-        .cloned()
-        .unwrap_or(initial);
-    let total = cur
-        .total_votes
-        .max(cur.options.iter().map(|o| o.votes).sum::<i64>());
-    let creator = poll_creator_of(&msg.raw);
-    let empty_extra: HashMap<String, api::UserMini> = HashMap::new();
-
-    // Tự batch-resolve các voter trong bubble bình chọn còn thiếu tên/avatar (chạy đúng 1 lần mỗi UID).
-    {
-        let mut missing_voters = Vec::new();
-        {
-            let s = store.read(cx);
-            for opt in &cur.options {
-                for vuid in opt.voters.iter().take(4) {
-                    let (vn, vav) =
-                        crate::ui::common::resolve_person_identity(s, vuid, "", &empty_extra);
-                    if crate::ui::common::person_needs_profile_fetch(vuid, &vn, &vav) {
-                        if let Ok(mut guard) = poll_voter_fetched().lock() {
-                            if guard.insert(vuid.clone()) {
-                                missing_voters.push(vuid.clone());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if !missing_voters.is_empty() {
-            let st_vf = store.clone();
-            cx.spawn(async move |cx: &mut AsyncApp| {
-                let fetched = crate::app::spawn_bg(async move {
-                    api::resolve_user_profiles_batch(missing_voters).await
-                })
-                .await
-                .unwrap_or_default();
-                if !fetched.is_empty() {
-                    st_vf.update(cx, |_, cx| cx.notify());
-                }
-            })
-            .detach();
-        }
-    }
-
-    let modal_state = api::PollModalState {
-        poll: cur.clone(),
-        msg: msg.clone(),
-        creator,
-    };
-
-    let st_card = store.clone();
-    let st_btn = store.clone();
-    let modal_for_card = modal_state.clone();
-    let modal_for_btn = modal_state;
-
-    let mut head = div().flex().items_center().flex_wrap().gap(px(6.0)).child(
-        div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .text_size(px(11.0))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(if cur.closed { pal.muted } else { pal.accent_fg })
-            .child(icon(IconKind::Poll, 12.5, if cur.closed { pal.muted } else { pal.accent_fg }))
-            .child(if cur.closed {
-                t(lang, "Bình chọn đã khoá", "Poll closed")
-            } else {
-                t(lang, "Bình chọn nhóm", "Group poll")
-            }),
-    );
-    if cur.allow_multi {
-        head = head.child(
-            div()
-                .px(px(6.0))
-                .py(px(1.5))
-                .rounded_full()
-                .bg(pal.surface2)
-                .text_size(px(10.0))
-                .text_color(pal.muted)
-                .child(t(lang, "Chọn nhiều", "Multiple choice")),
-        );
-    }
-    if cur.is_anonymous {
-        head = head.child(
-            div()
-                .px(px(6.0))
-                .py(px(1.5))
-                .rounded_full()
-                .bg(pal.surface2)
-                .text_size(px(10.0))
-                .text_color(pal.muted)
-                .child(t(lang, "Ẩn danh", "Anonymous")),
-        );
-    }
-
-    let mut opts_col = div().flex().flex_col().gap(px(5.0));
-    for opt in &cur.options {
-        let oid = opt.id;
-        let voted = opt.voted;
-        let pct = if total > 0 {
-            ((opt.votes * 100) / total).clamp(0, 100) as f32
-        } else {
-            0.0
-        };
-        let st_vote = store.clone();
-        let cur_snapshot = cur.clone();
-        let can_vote = !cur.closed && cur.poll_id > 0;
-
-        let mut voters_row = div().flex().items_center().pl(px(5.0));
-        if !cur.is_anonymous && !opt.voters.is_empty() {
-            for (ai, vuid) in opt.voters.iter().take(3).enumerate() {
-                let (vname, vav) = crate::ui::common::resolve_person_identity(
-                    store.read(cx),
-                    vuid,
-                    "",
-                    &empty_extra,
-                );
-                voters_row = voters_row.child(
-                    div()
-                        .when(ai > 0, |el| el.ml(px(-5.0)))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(if voted {
-                            hexa(0x0b7cff, 0.45)
-                        } else {
-                            pal.surface2
-                        })
-                        .child(render_avatar(store, &vav, &vname, 17.0, false, pal, cx)),
-                );
-            }
-        }
-
-        let bar_w = (290.0 * (pct / 100.0)).clamp(0.0, 290.0);
-
-        opts_col = opts_col.child(
-            div()
-                .id(ElementId::Name(SharedString::from(format!(
-                    "poll-{pid}-opt-{oid}"
-                ))))
-                .relative()
-                .w_full()
-                .overflow_hidden()
-                .px(px(9.0))
-                .py(px(7.0))
-                .rounded(px(9.0))
-                .bg(pal.surface2)
-                .border_1()
-                .border_color(if voted { pal.accent2 } else { pal.border })
-                .when(can_vote, |el| {
-                    el.cursor_pointer()
-                        .hover(move |s| s.border_color(pal.accent2))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            let mut ids: Vec<i64> = cur_snapshot
-                                .options
-                                .iter()
-                                .filter(|o| o.voted)
-                                .map(|o| o.id)
-                                .collect();
-                            if cur_snapshot.allow_multi {
-                                if let Some(pos) = ids.iter().position(|x| *x == oid) {
-                                    ids.remove(pos);
-                                } else {
-                                    ids.push(oid);
-                                }
-                            } else {
-                                ids.clear();
-                                if !voted {
-                                    ids.push(oid);
-                                }
-                            }
-                            social_actions::poll_vote_now(st_vote.clone(), pid, ids, cx);
-                        })
-                })
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left_0()
-                        .w(px(bar_w))
-                        .bg(if voted {
-                            pal.accent_soft
-                        } else if pal.is_dark {
-                            hexa(0xffffff, 0.05)
-                        } else {
-                            hexa(0x0f172a, 0.05)
-                        }),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .gap(px(7.0))
-                        .child(
-                            div()
-                                .size(px(16.0))
-                                .rounded_full()
-                                .bg(if voted { pal.accent } else { gpui::transparent_black() })
-                                .border_1()
-                                .border_color(if voted { pal.accent } else { pal.border_strong })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .flex_shrink_0()
-                                .when(voted, |el| el.child(icon(IconKind::Check, 10.0, pal.accent_ink))),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .text_size(px(12.5))
-                                .font_weight(if voted {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(pal.text)
-                                .child(opt.content.clone()),
-                        )
-                        .child(voters_row)
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if voted { pal.accent_fg } else { pal.muted })
-                                .child(opt.votes.to_string()),
-                        ),
-                ),
-        );
-    }
-
-    let vote_summary = if lang.is_en() {
-        if total == 1 {
-            "1 vote".to_string()
-        } else {
-            format!("{total} votes")
-        }
-    } else {
-        format!("{total} lượt bình chọn")
-    };
-
-    let has_voted = cur.options.iter().any(|o| o.voted);
-
-    div()
-        .id(ElementId::Name(SharedString::from(format!("poll-card-{pid}-{}", msg.ts))))
-        .w(px(330.0f32.min(bubble_max_w)))
-        .max_w_full()
-        .p(px(12.0))
-        .rounded(px(14.0))
-        .bg(pal.surface)
-        .border_1()
-        .border_color(pal.border_strong)
-        .shadow_sm()
-        .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            social_actions::open_poll_detail(st_card.clone(), modal_for_card.clone(), cx);
-        })
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(head)
-        .child(
-            div()
-                .text_size(px(14.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(pal.text)
-                .child(cur.question.clone()),
-        )
-        .child(opts_col)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .pt(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(pal.muted)
-                        .child(vote_summary),
-                )
-                .child(
-                    div()
-                        .id(ElementId::Name(SharedString::from(format!(
-                            "poll-det-{pid}-{}",
-                            msg.ts
-                        ))))
-                        .px(px(10.0))
-                        .py(px(4.5))
-                        .rounded(px(8.0))
-                        .bg(pal.accent_soft)
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(pal.accent_fg)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(pal.surface3))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            social_actions::open_poll_detail(
-                                st_btn.clone(),
-                                modal_for_btn.clone(),
-                                cx,
-                            );
-                        })
-                        .child(if has_voted && !cur.closed {
-                            t(lang, "Đổi lựa chọn", "Change vote")
-                        } else {
-                            t(lang, "Xem chi tiết", "View details")
-                        }),
-                ),
         )
         .into_any_element()
 }
@@ -6989,27 +5927,6 @@ fn render_mention_rich_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parse_bankcard_html_extracts_bin_account_bank_and_holder() {
-        let html = r#"<div class="bank_card"><span id="bank_bin">970436</span><div class="bank_info">Vietcombank</div><div class="number_text">0123456789</div><div class="account_name">NGUYEN VAN A</div></div>"#;
-        let card = parse_bankcard_html(html).expect("bankcard parsed");
-        assert_eq!(card.bin, "970436");
-        assert_eq!(card.short_name, "VCB");
-        assert_eq!(card.bank_name, "Vietcombank");
-        assert_eq!(card.account_no, "0123456789");
-        assert_eq!(card.holder, "NGUYEN VAN A");
-        assert!(card.bank_qr_url().starts_with("data:image/png;base64,"));
-    }
-
-    #[test]
-    fn parse_bankcard_html_falls_back_to_plain_text_bank_syntax() {
-        let html = "<html><body><p>MB Bank</p><p>9988776655</p><p>TRAN VAN B</p></body></html>";
-        let card = parse_bankcard_html(html).expect("fallback syntax parsed");
-        assert_eq!(card.bin, "970422");
-        assert_eq!(card.short_name, "MB");
-        assert_eq!(card.account_no, "9988776655");
-    }
 
     #[test]
     fn quote_of_prefers_preparsed_quote_meta_without_reparsing_raw_json() {

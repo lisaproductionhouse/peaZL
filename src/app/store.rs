@@ -18,7 +18,6 @@ use crate::system::window_state::ShellSettings;
 pub const MSG_WINDOW_MAX: usize = 200;
 pub const MSG_WINDOW_KEEP: usize = 160;
 pub const GROUP_INFO_CACHE_CAP: usize = 64;
-pub const POLL_CACHE_CAP: usize = 256;
 pub const NOTIFS_READ_IDS_CAP: usize = 2048;
 
 pub struct AppStore {
@@ -91,7 +90,6 @@ pub struct AppStore {
     pub group_popup_members: bool,
     /// Hộp thoại "Gửi danh thiếp" đang mở.
     pub send_card_open: bool,
-    pub poll_detail_edit: bool,
     pub info_tab: usize,
     pub media: api::Media,
     pub group_info: api::GroupInfo,
@@ -156,10 +154,6 @@ pub struct AppStore {
     pub logout_confirm: bool,
     pub logout_wipe: bool,
     pub settings_open: bool,
-    /// Tab ưu tiên khi mở modal Thiết lập (`Some(4)` = tab Hệ thống khi bấm nút cài đặt có update).
-    pub settings_target_tab: Option<usize>,
-    /// Trạng thái kiểm tra / tải / áp dụng cập nhật tự động.
-    pub update_state: crate::system::updater::UpdateState,
     pub sync_open: bool,
     pub storage_modal_open: bool,
     /// Mở modal Quản lý tương tác (`Some(0)` = Bạn bè, `Some(1)` = Nhóm).
@@ -225,15 +219,9 @@ pub struct AppStore {
     pub reqs_loading: bool,
     pub create_group_open: bool,
     pub invite_group_open: bool,
-    pub poll_modal_open: bool,
     pub reminder_modal_open: bool,
     pub todo_modal_open: bool,
-    pub poll_prefill: Option<api::PollInfo>,
-    pub poll_copy_detail: String,
     pub reminder_detail: Option<ReminderDetailState>,
-    pub poll_detail_modal: Option<api::PollModalState>,
-    pub poll_rev: u64,
-    pub poll_cache: HashMap<i64, api::PollInfo>,
     pub hidden_msgs_cache: Vec<api::HiddenMsgItem>,
     pub recalled_msgs: Vec<api::HiddenMsgItem>,
     pub recalled_total: usize,
@@ -352,7 +340,6 @@ impl AppStore {
             group_popup_settings: false,
             group_popup_members: false,
             send_card_open: false,
-            poll_detail_edit: false,
             info_tab: 0,
             media: api::Media::default(),
             group_info: api::GroupInfo::default(),
@@ -411,8 +398,6 @@ impl AppStore {
             logout_confirm: false,
             logout_wipe: false,
             settings_open: false,
-            settings_target_tab: None,
-            update_state: crate::system::updater::UpdateState::default(),
             sync_open: false,
             storage_modal_open: false,
             contact_manager_open: None,
@@ -470,15 +455,9 @@ impl AppStore {
             reqs_loading: false,
             create_group_open: false,
             invite_group_open: false,
-            poll_modal_open: false,
             reminder_modal_open: false,
             todo_modal_open: false,
-            poll_prefill: None,
-            poll_copy_detail: String::new(),
             reminder_detail: None,
-            poll_detail_modal: None,
-            poll_rev: 0,
-            poll_cache: HashMap::new(),
             hidden_msgs_cache: Vec::new(),
             recalled_msgs: Vec::new(),
             recalled_total: 0,
@@ -853,26 +832,6 @@ impl AppStore {
         self.group_info_cache.insert(tid, info);
     }
 
-    /// Chèn `PollInfo` vào `poll_cache` có trần tối đa `POLL_CACHE_CAP` (256).
-    pub fn cache_poll_info(&mut self, poll_id: i64, info: api::PollInfo) {
-        if poll_id <= 0 {
-            return;
-        }
-        if !self.poll_cache.contains_key(&poll_id) && self.poll_cache.len() >= POLL_CACHE_CAP {
-            let modal_pid = self
-                .poll_detail_modal
-                .as_ref()
-                .map(|m| m.poll.poll_id)
-                .unwrap_or(0);
-            if let Some(&evict_key) = self.poll_cache.keys().find(|&&k| k != modal_pid) {
-                self.poll_cache.remove(&evict_key);
-            } else {
-                self.poll_cache.clear();
-            }
-        }
-        self.poll_cache.insert(poll_id, info);
-    }
-
     /// Thêm 1 mã thông báo đã đọc vào `notifs_read_ids` có trần `NOTIFS_READ_IDS_CAP` (2048).
     pub fn insert_notif_read_id(&mut self, id: String) -> bool {
         if id.is_empty() || self.notifs_read_ids.contains(&id) {
@@ -1035,14 +994,8 @@ impl AppStore {
         self.recalled_has_more = false;
         self.recalled_loading = false;
         self.reveal_hidden_msgs = false;
-        self.poll_cache.clear();
-        self.poll_detail_modal = None;
-        self.poll_detail_edit = false;
-        self.poll_modal_open = false;
         self.reminder_modal_open = false;
         self.todo_modal_open = false;
-        self.poll_prefill = None;
-        self.poll_copy_detail.clear();
         self.create_group_open = false;
         self.invite_group_open = false;
         self.profile_modal_open = false;
@@ -1351,10 +1304,8 @@ impl AppStore {
         self.send_card_open = false;
         self.create_group_open = false;
         self.invite_group_open = false;
-        self.poll_modal_open = false;
         self.reminder_modal_open = false;
         self.todo_modal_open = false;
-        self.poll_detail_modal = None;
         self.reminder_detail = None;
         self.sticker_preview_pack = None;
         self.add_to_group_for = None;

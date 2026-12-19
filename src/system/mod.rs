@@ -8,7 +8,6 @@ pub mod notification;
 pub mod single_instance;
 pub mod sound;
 pub mod tray;
-pub mod updater;
 pub mod window_state;
 pub mod zalo_emoji_font;
 

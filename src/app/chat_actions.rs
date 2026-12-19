@@ -19,7 +19,6 @@ use crate::app::types::{
 };
 use crate::app::{
     copy_image_to_clipboard, copy_to_clipboard, is_image_path, open_local, pick_files_native,
-    pick_folder_native,
     read_clipboard_media,
     spawn_bg, trim_c_heap_throttled,
 };
@@ -1184,7 +1183,6 @@ fn select_thread_inner(store: Entity<AppStore>, tid: String, scroll_bottom: bool
         s.chat_search_q.clear();
         s.chat_search_hits.clear();
         s.chat_search_idx = 0;
-        s.poll_modal_open = false;
         s.reminder_modal_open = false;
         s.todo_modal_open = false;
         s.send_card_open = false;
@@ -2861,133 +2859,6 @@ pub fn pick_file(store: Entity<AppStore>, cx: &mut App) {
         });
         if still_valid {
             cx.update(|cx| send_files_now(store, paths, cx));
-        }
-    })
-    .detach();
-}
-
-/// Chọn một thư mục, nén ở nền rồi gửi đúng chuẩn tin nhắn thư mục Zalo PC (`fType = 2`, `fdata`),
-/// đồng thời nhớ đường dẫn thư mục gốc trên máy để bấm mở trực tiếp không cần giải nén lại.
-pub fn pick_folder_and_send(store: Entity<AppStore>, cx: &mut App) {
-    static FOLDER_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let (sess_gen, tid_opt) = {
-        let s = store.read(cx);
-        if !s.logged_in || s.is_active_group_send_locked() {
-            return;
-        }
-        (s.session_gen, s.active.clone())
-    };
-    let Some(tid) = tid_opt else {
-        return;
-    };
-    let lang = store.read(cx).lang();
-    let title = i18n::t(lang, "Chọn thư mục để gửi", "Choose a folder to send").to_string();
-    cx.spawn(async move |cx: &mut AsyncApp| {
-        let picked = spawn_bg(async move { pick_folder_native(&title, None).await })
-            .await
-            .ok()
-            .flatten();
-        let Some(dir) = picked else {
-            return;
-        };
-        let still_valid = store.read_with(cx, |s, _| s.logged_in && s.session_gen == sess_gen);
-        if !still_valid {
-            return;
-        }
-        let folder_label = Path::new(&dir)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        cx.update(|cx| {
-            store.update(cx, |s, cx| {
-                if !s.logged_in || s.session_gen != sess_gen {
-                    return;
-                }
-                let msg = if s.lang().is_en() {
-                    format!("Preparing folder {folder_label}…")
-                } else {
-                    format!("Đang chuẩn bị thư mục {folder_label}…")
-                };
-                s.show_toast(msg, false, cx);
-            });
-        });
-        let out_root = api::paste_dir();
-        let dir_for_zip = dir.clone();
-        let seq = FOLDER_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let zipped = spawn_bg(async move {
-            tokio::task::spawn_blocking(move || {
-                crate::app::folder_zip::cleanup_stale(&out_root, Duration::from_secs(24 * 3600));
-                let out_dir = out_root.join(format!("folder-{}-{seq}", now_ms()));
-                crate::app::folder_zip::zip_folder(Path::new(&dir_for_zip), &out_dir)
-            })
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r.map_err(|e| e.to_string()))
-        })
-        .await
-        .unwrap_or_else(|e| Err(e.to_string()));
-
-        let zipped = match zipped {
-            Ok(z) => z,
-            Err(e) => {
-                store.update(cx, |s, cx| {
-                    if s.logged_in && s.session_gen == sess_gen {
-                        s.show_toast(e, true, cx);
-                    }
-                });
-                return;
-            }
-        };
-
-        let zip_parent = zipped.zip_path.parent().map(Path::to_path_buf);
-        // Bắt buộc kiểm tra lại phiên đăng nhập TRƯỚC KHI gửi mạng để không bao giờ gửi nhầm tài khoản.
-        let still_valid = store.read_with(cx, |s, _| s.logged_in && s.session_gen == sess_gen);
-        if !still_valid {
-            if let Some(parent) = zip_parent {
-                drop(spawn_bg(async move {
-                    let _ = tokio::fs::remove_dir_all(parent).await;
-                }));
-            }
-            return;
-        }
-
-        let tid_bg = tid.clone();
-        let zip_path_str = zipped.zip_path.to_string_lossy().into_owned();
-        let meta = api::FolderSendMeta {
-            total_files: zipped.total_files,
-            image_count: zipped.image_count,
-            source_dir: Some(std::path::PathBuf::from(&dir)),
-        };
-        let send_res = spawn_bg(async move {
-            let res = api::send_folder(&tid_bg, &zip_path_str, &meta).await;
-            // Dọn tệp zip tạm ngay sau khi tải lên xong (đã lưu đường dẫn thư mục gốc trong `local_files`).
-            if let Some(parent) = zip_parent {
-                let _ = tokio::fs::remove_dir_all(parent).await;
-            }
-            res
-        })
-        .await
-        .unwrap_or_else(|e| Err(e.to_string()));
-
-        let ok = store.update(cx, |s, cx| {
-            if !s.logged_in || s.session_gen != sess_gen {
-                return false;
-            }
-            match send_res {
-                Ok(()) => {
-                    let msg = i18n::t(s.lang(), "Đã gửi thư mục", "Folder sent");
-                    s.show_toast(msg, false, cx);
-                    true
-                }
-                Err(e) => {
-                    s.show_toast(e, true, cx);
-                    false
-                }
-            }
-        });
-        if ok {
-            reload_chat_async(store.clone(), tid, cx).await;
-            load_threads_async(store, cx).await;
         }
     })
     .detach();
@@ -4879,114 +4750,6 @@ pub fn forward_many_now(
         }
     })
     .detach();
-}
-
-pub fn poll_create_now(
-    store: Entity<AppStore>,
-    group_id: String,
-    question: String,
-    options: Vec<String>,
-    allow_multi: bool,
-    allow_add: bool,
-    is_anonymous: bool,
-    cx: &mut App,
-) {
-    let (logged_in, sess_gen) = {
-        let s = store.read(cx);
-        (s.logged_in, s.session_gen)
-    };
-    if !logged_in {
-        return;
-    }
-    let q = question.trim().to_string();
-    let clean_opts: Vec<String> = options
-        .into_iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if q.is_empty() || clean_opts.len() < 2 {
-        store.update(cx, |s, cx| {
-            let msg = i18n::t(
-                s.lang(),
-                "Nhập câu hỏi và ít nhất 2 lựa chọn",
-                "Enter a question and at least 2 options",
-            );
-            s.show_toast(msg, true, cx);
-        });
-        return;
-    }
-    cx.spawn(async move |cx: &mut AsyncApp| {
-        let gid_bg = group_id.clone();
-        let res = spawn_bg(async move {
-            api::poll_create(
-                &gid_bg,
-                &q,
-                &clean_opts,
-                allow_multi,
-                allow_add,
-                false,
-                is_anonymous,
-                0,
-            )
-            .await
-        })
-        .await
-        .unwrap_or_else(|e| Err(e.to_string()));
-        match res {
-            Ok(_) => {
-                let valid = store.update(cx, |s, cx| {
-                    if !s.logged_in || s.session_gen != sess_gen {
-                        return false;
-                    }
-                    s.poll_modal_open = false;
-                    s.poll_copy_detail.clear();
-                    let msg = i18n::t(
-                        s.lang(),
-                        "Đã tạo bình chọn mới trong nhóm",
-                        "Created new group poll",
-                    );
-                    s.show_toast(msg, false, cx);
-                    true
-                });
-                if valid {
-                    reload_chat_async(store, group_id, cx).await;
-                }
-            }
-            Err(e) => store.update(cx, |s, cx| {
-                if s.logged_in && s.session_gen == sess_gen {
-                    s.show_toast(e, true, cx);
-                }
-            }),
-        }
-    })
-    .detach();
-}
-
-pub fn poll_copy_new(store: Entity<AppStore>, poll: api::PollInfo, cx: &mut App) {
-    let pid = poll.poll_id;
-    let sess_gen = store.update(cx, |s, cx| {
-        s.poll_prefill = Some(poll);
-        s.poll_modal_open = true;
-        cx.notify();
-        s.session_gen
-    });
-    if pid > 0 {
-        cx.spawn(async move |cx: &mut AsyncApp| {
-            if let Ok(Ok(fresh)) = spawn_bg(async move { api::poll_detail(pid).await }).await {
-                if !fresh.options.is_empty() {
-                    store.update(cx, |s, cx| {
-                        if !s.logged_in || s.session_gen != sess_gen {
-                            return;
-                        }
-                        s.cache_poll_info(pid, fresh.clone());
-                        s.poll_prefill = Some(fresh);
-                        cx.notify();
-                    });
-                }
-            }
-        })
-        .detach();
-    }
 }
 
 pub fn toggle_msg_hidden_now(store: Entity<AppStore>, idx: usize, hidden: bool, cx: &mut App) {

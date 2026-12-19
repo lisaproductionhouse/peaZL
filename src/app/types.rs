@@ -1845,10 +1845,6 @@ pub enum SideMediaKind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SideCtxTarget {
-    Poll {
-        poll: api::PollInfo,
-        ts: i64,
-    },
     Reminder {
         id: String,
         title: String,

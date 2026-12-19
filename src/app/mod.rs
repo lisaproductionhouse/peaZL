@@ -1,7 +1,6 @@
 //! Lớp ứng dụng (`src/app/`) — quản lý trạng thái GPUI, Tokio runtime,
 //! điều phối sự kiện realtime và toàn bộ luồng nghiệp vụ bất đồng bộ.
 
-pub mod bank_qr;
 pub mod chat_actions;
 pub mod events;
 pub mod folder_zip;
@@ -11,7 +10,6 @@ pub mod social_actions;
 pub mod store;
 pub mod sync_actions;
 pub mod types;
-pub mod updater_actions;
 
 use std::future::Future;
 use std::path::Path;

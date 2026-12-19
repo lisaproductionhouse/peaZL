@@ -1955,17 +1955,6 @@ pub fn handle_chat_event(store: &Entity<AppStore>, payload: Value, cx: &mut App)
                 }
             });
         }
-        "poll" | "poll_update" => {
-            store.update(cx, |s, cx| {
-                if let Some(info) = api::parse_poll_value(&payload) {
-                    if info.poll_id > 0 {
-                        s.cache_poll_info(info.poll_id, info);
-                    }
-                }
-                s.poll_rev = s.poll_rev.wrapping_add(1);
-                cx.notify();
-            });
-        }
         _ => {}
     }
 }

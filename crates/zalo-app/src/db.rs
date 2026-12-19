@@ -3480,31 +3480,6 @@ fn merge_call_content(old: &str, new: &str) -> String {
     /// Tin mới nhất còn hiển thị của thread để làm preview khi server không trả
     /// text (get-last-msgs thiếu) — trả (msg_type, text, ts).
     /// Bỏ qua notice `chat.delete` và các tin đã bị xoá; giải mã text hệ thống.
-    /// Lịch sử bình chọn của một nhóm: quét `content` chứa poll từ tin mới về cũ.
-    /// Trả `(ts, content_json)` thô — UI tự parse bằng `parse_poll_value`.
-    pub fn polls_for_thread(&self, thread_id: &str, limit: usize) -> Vec<(i64, String)> {
-        self.with_read(|conn| {
-            let Ok(mut stmt) = conn.prepare_cached(
-                "SELECT ts, COALESCE(content,'') FROM messages
-                 WHERE thread_id = ?1
-                   AND (COALESCE(msg_type,'') LIKE '%poll%' OR COALESCE(content,'') LIKE '%poll_id%' OR COALESCE(content,'') LIKE '%pollDetail%')
-                 ORDER BY ts DESC LIMIT ?2",
-            ) else {
-                return Vec::new();
-            };
-            let Ok(rows) = stmt.query_map(
-                rusqlite::params![thread_id, limit as i64],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-            ) else {
-                return Vec::new();
-            };
-            rows.filter_map(|r| r.ok())
-                .filter(|(_, c)| !c.trim().is_empty())
-                .collect()
-        })
-        .unwrap_or_default()
-    }
-
     pub fn latest_preview(&self, thread_id: &str) -> Option<(String, String, i64)> {
         self.latest_preview_with_who(thread_id)
             .map(|(mt, text, ts, _, _)| (mt, text, ts))

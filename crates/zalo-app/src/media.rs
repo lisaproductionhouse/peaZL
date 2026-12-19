@@ -100,28 +100,6 @@ pub struct PhotoGroupMeta {
     pub total_item_in_group: usize,
 }
 
-/// Metadata chuẩn Zalo PC khi gửi một thư mục nén `.zip` qua `asyncfile/msg` (`fType = 2`,
-/// `fdata = {"type":1,"cntImg":...,"total":...,"ver":2,"suffix":"[ZaloPC_Folder]"}`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FolderSendMeta {
-    pub total_files: usize,
-    pub image_count: usize,
-    /// Thư mục gốc trên máy người gửi (lưu vào `local_files` để bấm mở ngay thư mục gốc).
-    pub source_dir: Option<PathBuf>,
-}
-
-/// Chuỗi JSON `fdata` chuẩn Zalo PC cho tin nhắn thư mục (`fType = 2`).
-pub fn build_folder_fdata(total_files: usize, image_count: usize) -> String {
-    json!({
-        "type": 1,
-        "cntImg": image_count,
-        "total": total_files,
-        "ver": 2,
-        "suffix": "[ZaloPC_Folder]",
-    })
-    .to_string()
-}
-
 /// Kiểm tra đường dẫn tệp có phải ảnh tĩnh gom được vào cụm album (không gồm GIF/video).
 pub fn is_groupable_image_path(path: &str) -> bool {
     let ext = std::path::Path::new(path)
@@ -1462,29 +1440,6 @@ impl AppCore {
         caption: &str,
         photo_group: Option<&PhotoGroupMeta>,
     ) -> Result<Value, String> {
-        self.send_file_internal(thread_id, path, caption, photo_group, None)
-            .await
-    }
-
-    /// Gửi thư mục đã nén `.zip` với đúng metadata thư mục Zalo PC (`fType = 2`, `fdata`).
-    pub async fn send_folder(
-        &self,
-        thread_id: &str,
-        zip_path: &str,
-        folder: &FolderSendMeta,
-    ) -> Result<Value, String> {
-        self.send_file_internal(thread_id, zip_path, "", None, Some(folder))
-            .await
-    }
-
-    async fn send_file_internal(
-        &self,
-        thread_id: &str,
-        path: &str,
-        caption: &str,
-        photo_group: Option<&PhotoGroupMeta>,
-        folder: Option<&FolderSendMeta>,
-    ) -> Result<Value, String> {
         let p = std::path::PathBuf::from(path);
         let p_plan = p.clone();
         let plan = tokio::task::spawn_blocking(move || plan_upload(&p_plan))
@@ -1502,7 +1457,6 @@ impl AppCore {
             &guard,
             caption,
             photo_group,
-            folder,
         )
         .await
     }
@@ -1673,7 +1627,6 @@ impl AppCore {
         guard: &crate::core::SessionGuard,
         caption: &str,
         photo_group: Option<&PhotoGroupMeta>,
-        folder: Option<&FolderSendMeta>,
     ) -> Result<Value, String> {
         let is_group = self.is_group(thread_id);
         let base = if is_group { "/api/group" } else { "/api/message" };
@@ -1816,15 +1769,6 @@ impl AppCore {
                         })?
                     }
                 };
-                let (f_type, file_count, fdata) = if let Some(fm) = folder {
-                    (
-                        2i64,
-                        fm.total_files,
-                        build_folder_fdata(fm.total_files, fm.image_count),
-                    )
-                } else {
-                    (1i64, 0usize, "{}".to_string())
-                };
                 let mut p = json!({
                     "fileId": up.get("fileId").cloned().unwrap_or(Value::Null),
                     "checksum": plan.md5,
@@ -1835,9 +1779,9 @@ impl AppCore {
                     "fileSize": plan.size.to_string(),
                     "fileName": file_name,
                     "clientId": up.get("clientFileId").cloned().unwrap_or(json!(now_ms())),
-                    "fType": f_type,
-                    "fileCount": file_count,
-                    "fdata": fdata,
+                    "fType": 1,
+                    "fileCount": 0,
+                    "fdata": "{}",
                     "fileUrl": file_url,
                     "zsource": -1,
                     "ttl": 0,
@@ -1875,18 +1819,13 @@ impl AppCore {
                     })
                     .unwrap_or_default();
                 if self.check_session_guard(guard) {
-                    let (link_path, is_folder_link) = match folder.and_then(|f| f.source_dir.as_deref()) {
-                        Some(dir) if dir.is_dir() => (dir, true),
-                        _ => (source_path, false),
-                    };
                     self.link_sent_local_file(
                         thread_id,
-                        link_path,
+                        source_path,
                         &file_name,
                         plan.size,
                         &ext,
                         plan.kind,
-                        is_folder_link,
                         &file_url,
                         &cli,
                         &resp,
@@ -1923,7 +1862,6 @@ impl AppCore {
         file_size: u64,
         ext: &str,
         upload_kind: UploadKind,
-        is_folder_link: bool,
         file_url: &str,
         cli_msg_id: &str,
         resp: &Value,
@@ -1934,12 +1872,7 @@ impl AppCore {
             }
         }
         let fk = media_file_key(file_url);
-        let valid_src = if is_folder_link {
-            source_path.is_dir()
-        } else {
-            source_path.is_file()
-        };
-        if fk.is_empty() || !valid_src {
+        if fk.is_empty() || !source_path.is_file() {
             return;
         }
         let msg_id = extract_sent_msg_id(resp);
@@ -1949,9 +1882,7 @@ impl AppCore {
             cli_msg_id.trim().to_string()
         };
         let abs_src = std::fs::canonicalize(source_path).unwrap_or_else(|_| source_path.to_path_buf());
-        let resolved_kind = if is_folder_link {
-            "folder"
-        } else if upload_kind == UploadKind::Video {
+        let resolved_kind = if upload_kind == UploadKind::Video {
             "video"
         } else if !ext.is_empty() {
             infer_media_kind(&format!("x.{ext}"), file_url)
@@ -3732,14 +3663,7 @@ mod tests {
     }
 
     #[test]
-    fn folder_fdata_and_register_local_folder_roundtrip() {
-        let parsed: Value = serde_json::from_str(&build_folder_fdata(17, 2)).unwrap();
-        assert_eq!(parsed["type"], 1);
-        assert_eq!(parsed["cntImg"], 2);
-        assert_eq!(parsed["total"], 17);
-        assert_eq!(parsed["ver"], 2);
-        assert_eq!(parsed["suffix"], "[ZaloPC_Folder]");
-
+    fn register_local_folder_roundtrip() {
         let (core, dir) = test_core("folder-local");
         let sent_dir = dir.join("my_project");
         std::fs::create_dir_all(&sent_dir).unwrap();
@@ -3828,7 +3752,6 @@ mod tests {
             18,
             "pdf",
             UploadKind::File,
-            false,
             cdn_url,
             "1700000123",
             &resp,

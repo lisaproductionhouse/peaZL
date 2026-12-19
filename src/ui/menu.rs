@@ -151,7 +151,6 @@ pub struct MenuCtx {
     pub hidden: bool,
     pub has_reactions: bool,
     pub media: Option<MediaMenu>,
-    pub poll: Option<api::PollInfo>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,9 +178,6 @@ pub fn menu_items(ctx: &MenuCtx) -> Vec<&'static str> {
         out.push("forward");
     }
     out.push("select");
-    if ctx.poll.is_some() {
-        out.push("copypoll");
-    }
     if ctx.media.is_some() {
         out.extend(["open", "copylink"]);
         if ctx.media.as_ref().is_some_and(|m| m.savable) {
@@ -217,24 +213,6 @@ pub fn more_items(ctx: &MenuCtx) -> Vec<&'static str> {
         out.push("recall");
     }
     out
-}
-
-fn poll_of_msg(m: &api::Message) -> Option<api::PollInfo> {
-    let is_poll_kind = m.kind.to_lowercase().contains("poll");
-    let raw = m.raw.trim_start();
-    if !raw.starts_with('{') {
-        return None;
-    }
-    let v = serde_json::from_str::<serde_json::Value>(raw).ok()?;
-    let looks_poll = is_poll_kind
-        || v.get("poll_detail").is_some()
-        || v.get("pollDetail").is_some()
-        || v.get("poll_id").is_some()
-        || v.get("pollId").is_some();
-    if !looks_poll {
-        return None;
-    }
-    api::parse_poll_value(&v)
 }
 
 pub fn media_menu_of(m: &api::Message) -> Option<MediaMenu> {
@@ -620,7 +598,6 @@ pub fn render_message_menu(
             hidden: m.hidden,
             has_reactions: !m.reactions.is_empty(),
             media: media_menu_of(&m),
-            poll: poll_of_msg(&m),
         };
         (
             s.lang(),
@@ -743,23 +720,6 @@ pub fn render_message_menu(
                     pal,
                     Some(Box::new(close_more_hover)),
                     move |_, cx| run_msg_action(&st, idx, "select", mx as f64, my as f64, cx),
-                ));
-            }
-            "copypoll" => {
-                let poll = ctx.poll.clone().unwrap_or_default();
-                panel = panel.child(ctx_row(
-                    "mctx-copypoll",
-                    IconKind::Poll,
-                    t(lang, "Tạo bình chọn tương tự", "Create similar poll"),
-                    false,
-                    false,
-                    false,
-                    pal,
-                    Some(Box::new(close_more_hover)),
-                    move |_, cx| {
-                        close_msg_menu(&st, cx);
-                        social_actions::poll_copy_new(st.clone(), poll.clone(), cx);
-                    },
                 ));
             }
             "open" => {
@@ -1595,7 +1555,7 @@ pub fn render_thread_context_menu(
 }
 
 // ---------------------------------------------------------------------------
-// 3. SideContextMenu (Poll / Reminder / Pinned items trong Info panel)
+// 3. SideContextMenu (Reminder / Pinned items trong Info panel)
 // ---------------------------------------------------------------------------
 
 fn close_side_menu(store: &Entity<AppStore>, cx: &mut App) {
@@ -1623,7 +1583,6 @@ pub fn render_side_context_menu(
 
     let mw = 240.0;
     let (item_cnt, sep_cnt) = match &menu.target {
-        SideCtxTarget::Poll { .. } => (3, 0),
         SideCtxTarget::Reminder { id, .. } => {
             if id.is_empty() {
                 (3, 0)
@@ -1671,64 +1630,6 @@ pub fn render_side_context_menu(
     let mut panel = ctx_panel(mx, my, mw as f32, pal);
 
     match menu.target {
-        SideCtxTarget::Poll { poll, ts } => {
-            let st1 = store.clone();
-            let st2 = store.clone();
-            let st3 = store.clone();
-            let poll_dup = poll.clone();
-            let poll_view = poll;
-            panel = panel
-                .child(ctx_row(
-                    "sctx-poll-jump",
-                    IconKind::Search,
-                    t(lang, "Tìm lại vị trí", "Jump to message"),
-                    false,
-                    false,
-                    false,
-                    pal,
-                    None,
-                    move |_, cx| {
-                        close_side_menu(&st1, cx);
-                        chat_actions::jump_to(st1.clone(), String::new(), String::new(), ts, cx);
-                    },
-                ))
-                .child(ctx_row(
-                    "sctx-poll-dup",
-                    IconKind::Poll,
-                    t(lang, "Tạo bình chọn tương tự", "Create similar poll"),
-                    false,
-                    false,
-                    false,
-                    pal,
-                    None,
-                    move |_, cx| {
-                        close_side_menu(&st2, cx);
-                        social_actions::poll_copy_new(st2.clone(), poll_dup.clone(), cx);
-                    },
-                ))
-                .child(ctx_row(
-                    "sctx-poll-view",
-                    IconKind::Info,
-                    t(lang, "Xem chi tiết", "View details"),
-                    false,
-                    false,
-                    false,
-                    pal,
-                    None,
-                    move |_, cx| {
-                        close_side_menu(&st3, cx);
-                        social_actions::open_poll_detail(
-                            st3.clone(),
-                            api::PollModalState {
-                                poll: poll_view.clone(),
-                                msg: api::Message::default(),
-                                creator: String::new(),
-                            },
-                            cx,
-                        );
-                    },
-                ));
-        }
         SideCtxTarget::Reminder {
             id,
             title,

@@ -2213,7 +2213,6 @@ impl ChatPaneView {
             let pinned = th.pinned;
             let muted = th.muted;
             let hidden = th.hidden;
-            let is_group = th.group;
             let tid = th.id.clone();
             let tname = th.name.clone();
 
@@ -2276,22 +2275,6 @@ impl ChatPaneView {
                     }
                 }),
             ));
-
-            if is_group {
-                let st_poll = self.store.clone();
-                menu = menu.child(menu_row(
-                    "cmenu-poll",
-                    IconKind::Poll,
-                    t(lang, "Tạo bình chọn", "Create poll"),
-                    Box::new(move |cx| {
-                        st_poll.update(cx, |s, cx| {
-                            s.chat_menu = false;
-                            s.poll_modal_open = true;
-                            cx.notify();
-                        });
-                    }),
-                ));
-            }
 
             menu = menu.child(div().my(px(2.0)).h(px(1.0)).w_full().bg(pal.border));
 

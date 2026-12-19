@@ -1,16 +1,15 @@
-//! Toàn bộ 10 hộp thoại Modal toàn cục thuần GPUI (`GlobalModalsView`).
+//! Các hộp thoại Modal toàn cục thuần GPUI (`GlobalModalsView`).
 //!
 //! Bao gồm:
 //! 1. `ForwardDialog` (chuyển tiếp 1 tin hoặc hàng loạt nhiều tin)
-//! 2. `CreatePollModal` (tạo bình chọn nhóm, hỗ trợ `poll_prefill` khi nhân bản)
-//! 3. `PollDetailModal` (xem & bình chọn, thanh % phiếu, thêm phương án, khoá, nhân bản, xem người bầu)
-//! 4. `HideConvModal` + `PinPad` 4 ô trực quan (bật/tắt PIN 4 số, tự nộp khi đủ 4 số, báo lỗi)
-//! 5. `ConfirmThreadModal` (xác nhận Xoá hội thoại / Rời nhóm / Giải tán nhóm)
-//! 6. `AddToGroupModal` (chọn nhóm để thêm người dùng)
-//! 7. `ReminderDetailModal` (xem lịch chi tiết, sửa & xoá nhắc hẹn)
-//! 8. `StickerPackPreviewModal` (xem trước bộ sticker, tải/bỏ lưu & gửi nhanh)
-//! 9. `MsgPreviewModal` (xem nhanh tin cũ/ghim/thùng rác + "Khôi phục & xem trong chat")
-//! 10. `LogoutConfirmModal` (tuỳ chọn xoá dữ liệu cục bộ & đăng xuất)
+//! 2. `HideConvModal` + `PinPad` 4 ô trực quan (bật/tắt PIN 4 số, tự nộp khi đủ 4 số, báo lỗi)
+//! 3. `ConfirmThreadModal` (xác nhận Xoá hội thoại / Rời nhóm / Giải tán nhóm)
+//! 4. `AddToGroupModal` (chọn nhóm để thêm người dùng)
+//! 5. `ReminderDetailModal` (xem lịch chi tiết, sửa & xoá nhắc hẹn)
+//! 6. `StickerPackPreviewModal` (xem trước bộ sticker, tải/bỏ lưu & gửi nhanh)
+//! 7. `MsgPreviewModal` (xem nhanh tin cũ/ghim/thùng rác + "Khôi phục & xem trong chat")
+//! 8. `LogoutConfirmModal` (tuỳ chọn xoá dữ liệu cục bộ & đăng xuất)
+//! 9. `LabelManagerModal` (quản lý thẻ phân loại)
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -18,7 +17,7 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, AsyncApp, Context, Entity, FontWeight, ListAlignment, ListState, MouseButton,
-    SharedString, Subscription, Window, div, list, px, relative,
+    SharedString, Subscription, Window, div, list, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 
@@ -29,9 +28,8 @@ use crate::app::{
 };
 use crate::i18n::{Lang, t};
 use crate::ui::common::{
-    action_btn, fmt_rel_time, fmt_time, modal_backdrop, modal_header, now_ms,
-    person_needs_profile_fetch, pill_badge, render_avatar, render_sticker_img,
-    resolve_person_identity,
+    action_btn, fmt_rel_time, fmt_time, modal_backdrop, modal_header, now_ms, render_avatar,
+    render_sticker_img,
 };
 use crate::ui::icons::{IconKind, icon};
 use crate::ui::theme::{Palette, hex, hexa, palette};
@@ -79,26 +77,6 @@ fn render_check_box(checked: bool, pal: Palette) -> AnyElement {
         .into_any_element()
 }
 
-fn render_radio_box(checked: bool, multi: bool, pal: Palette) -> AnyElement {
-    if multi {
-        return render_check_box(checked, pal);
-    }
-    div()
-        .size(px(18.0))
-        .rounded_full()
-        .bg(if checked { pal.accent } else { pal.surface2 })
-        .border_1()
-        .border_color(if checked { pal.accent } else { pal.border_strong })
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .when(checked, |el| {
-            el.child(div().size(px(7.0)).rounded_full().bg(pal.accent_ink))
-        })
-        .into_any_element()
-}
-
 pub struct GlobalModalsView {
     store: Entity<AppStore>,
     // ForwardDialog
@@ -121,26 +99,6 @@ pub struct GlobalModalsView {
     atg_search_input: Entity<InputState>,
     atg_search_query: String,
     atg_last_uid: String,
-    // CreatePollModal
-    poll_question_input: Entity<InputState>,
-    poll_option_inputs: Vec<Entity<InputState>>,
-    poll_option_subs: Vec<Subscription>,
-    poll_allow_multi: bool,
-    poll_allow_add: bool,
-    poll_hide_voters: bool,
-    poll_anonymous: bool,
-    poll_was_open: bool,
-    // PollDetailModal
-    poll_add_opt_input: Entity<InputState>,
-    pd_poll_id: i64,
-    pd_selected: HashSet<i64>,
-    pd_vote_changed: bool,
-    pd_adding: bool,
-    pd_voter_view: Option<i64>,
-    poll_events_key: (String, i64, u64),
-    poll_events_cache: Vec<api::PollEvent>,
-    pd_resolved_profiles: HashMap<String, api::UserMini>,
-    pd_profile_fetch_key: String,
     // HideConvModal + PinPad
     pin_input: Entity<InputState>,
     hide_use_pin: bool,
@@ -175,53 +133,6 @@ impl GlobalModalsView {
                 lang,
                 "Nhập tin nhắn kèm theo (tuỳ chọn)…",
                 "Add a companion message (optional)…",
-            ))
-        });
-        let poll_question_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(t(lang, "Đặt câu hỏi bình chọn…", "Ask a question…"))
-        });
-        let opt1 = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(format!("{} 1", t(lang, "Phương án", "Option")))
-        });
-        let opt2 = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(format!("{} 2", t(lang, "Phương án", "Option")))
-        });
-        let mut poll_option_subs = vec![
-            cx.subscribe_in(&opt1, window, |_this, _, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
-            cx.subscribe_in(&opt2, window, |_this, _, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
-        ];
-        {
-            let mut prev1 = false;
-            poll_option_subs.push(cx.observe(&opt1, move |_, inp, cx| {
-                let non_empty = !inp.read(cx).value().trim().is_empty();
-                if non_empty != prev1 {
-                    prev1 = non_empty;
-                    cx.notify();
-                }
-            }));
-            let mut prev2 = false;
-            poll_option_subs.push(cx.observe(&opt2, move |_, inp, cx| {
-                let non_empty = !inp.read(cx).value().trim().is_empty();
-                if non_empty != prev2 {
-                    prev2 = non_empty;
-                    cx.notify();
-                }
-            }));
-        }
-        let poll_add_opt_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t(
-                lang,
-                "Tên lựa chọn mới… (Enter để thêm)",
-                "New option… (Press Enter to add)",
             ))
         });
         let pin_input = cx.new(|cx| {
@@ -262,9 +173,6 @@ impl GlobalModalsView {
                 this.forward_scope = 0;
                 this.forward_list_key = (0, 0, String::new());
             }
-            if !s.poll_modal_open {
-                this.poll_was_open = false;
-            }
             if !s.reminder_modal_open {
                 this.rem_create_was_open = false;
             }
@@ -274,16 +182,6 @@ impl GlobalModalsView {
             if s.add_to_group_for.is_none() {
                 this.atg_last_uid.clear();
                 this.atg_search_query.clear();
-            }
-            if s.poll_detail_modal.is_none() {
-                this.pd_poll_id = 0;
-                this.pd_selected.clear();
-                this.pd_vote_changed = false;
-                this.pd_adding = false;
-                this.pd_voter_view = None;
-                this.poll_events_key = (String::new(), 0, 0);
-                this.poll_events_cache.clear();
-                this.pd_profile_fetch_key.clear();
             }
             if s.hide_conv_for.is_none() {
                 this.hide_last_tid.clear();
@@ -329,38 +227,6 @@ impl GlobalModalsView {
             |this, _, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
                     this.submit_forward(window, cx);
-                }
-            },
-        ));
-
-        // Poll question change -> re-evaluate submit enabled state (kể cả khi đang IME preedit)
-        subs.push(cx.subscribe_in(
-            &poll_question_input,
-            window,
-            |_this, _, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    cx.notify();
-                }
-            },
-        ));
-        {
-            let mut prev_non_empty = false;
-            subs.push(cx.observe(&poll_question_input, move |_, inp, cx| {
-                let non_empty = !inp.read(cx).value().trim().is_empty();
-                if non_empty != prev_non_empty {
-                    prev_non_empty = non_empty;
-                    cx.notify();
-                }
-            }));
-        }
-
-        // Poll detail add-option Enter -> submit
-        subs.push(cx.subscribe_in(
-            &poll_add_opt_input,
-            window,
-            |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.submit_poll_add_option(window, cx);
                 }
             },
         ));
@@ -493,24 +359,6 @@ impl GlobalModalsView {
             atg_search_input,
             atg_search_query: String::new(),
             atg_last_uid: String::new(),
-            poll_question_input,
-            poll_option_inputs: vec![opt1, opt2],
-            poll_option_subs,
-            poll_allow_multi: true,
-            poll_allow_add: true,
-            poll_hide_voters: false,
-            poll_anonymous: false,
-            poll_was_open: false,
-            poll_add_opt_input,
-            pd_poll_id: 0,
-            pd_selected: HashSet::new(),
-            pd_vote_changed: false,
-            pd_adding: false,
-            pd_voter_view: None,
-            poll_events_key: (String::new(), 0, 0),
-            poll_events_cache: Vec::new(),
-            pd_resolved_profiles: HashMap::new(),
-            pd_profile_fetch_key: String::new(),
             pin_input,
             hide_use_pin: true,
             hide_pin_err: String::new(),
@@ -597,72 +445,6 @@ impl GlobalModalsView {
         social_actions::todo_create_now(self.store.clone(), content, tid, cx);
         self.todo_create_input
             .update(cx, |inp, cx| inp.set_value("", window, cx));
-    }
-
-    fn sync_create_poll_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (prefill, lang) = self.store.update(cx, |s, _| (s.poll_prefill.take(), s.lang()));
-
-        if !self.poll_was_open {
-            self.poll_was_open = true;
-            self.poll_allow_multi = true;
-            self.poll_allow_add = true;
-            self.poll_hide_voters = false;
-            self.poll_anonymous = false;
-            self.poll_question_input
-                .update(cx, |inp, cx| inp.set_value("", window, cx));
-            while self.poll_option_inputs.len() > 2 {
-                self.poll_option_inputs.pop();
-                self.poll_option_subs.pop();
-            }
-            for inp in &self.poll_option_inputs {
-                inp.update(cx, |i, cx| i.set_value("", window, cx));
-            }
-        }
-
-        if let Some(p) = prefill {
-            if !p.question.trim().is_empty() {
-                let q = p.question.clone();
-                self.poll_question_input
-                    .update(cx, |inp, cx| inp.set_value(q, window, cx));
-            }
-            let opts: Vec<String> = p.options.iter().map(|o| o.content.clone()).collect();
-            if opts.len() >= 2 {
-                self.poll_option_inputs.clear();
-                self.poll_option_subs.clear();
-                for (i, text) in opts.into_iter().take(10).enumerate() {
-                    let placeholder = format!("{} {}", t(lang, "Phương án", "Option"), i + 1);
-                    let ent = cx.new(|cx| {
-                        InputState::new(window, cx)
-                            .placeholder(placeholder)
-                            .default_value(text)
-                    });
-                    let sub = cx.subscribe_in(&ent, window, |_this, _, ev: &InputEvent, _, cx| {
-                        if matches!(ev, InputEvent::Change) {
-                            cx.notify();
-                        }
-                    });
-                    self.poll_option_inputs.push(ent);
-                    self.poll_option_subs.push(sub);
-                }
-            }
-            self.poll_allow_multi = p.allow_multi;
-            self.poll_allow_add = p.allow_add;
-            self.poll_anonymous = p.is_anonymous;
-            self.poll_hide_voters = p.is_anonymous;
-        }
-    }
-
-    fn submit_poll_add_option(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.poll_add_opt_input.read(cx).value().trim().to_string();
-        if text.is_empty() || self.pd_poll_id <= 0 {
-            return;
-        }
-        let voted: Vec<i64> = self.pd_selected.iter().copied().collect();
-        social_actions::poll_add_option_now(self.store.clone(), self.pd_poll_id, text, voted, cx);
-        self.poll_add_opt_input
-            .update(cx, |inp, cx| inp.set_value("", window, cx));
-        self.pd_adding = false;
-        cx.notify();
     }
 
     fn submit_hide_conv(&mut self, with_pin: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1270,1098 +1052,7 @@ impl GlobalModalsView {
     }
 
     // -----------------------------------------------------------------------
-    // 2. CreatePollModal
-    // -----------------------------------------------------------------------
-    fn render_create_poll_modal(
-        &mut self,
-        lang: Lang,
-        pal: Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let gid = self.store.read(cx).active.clone()?;
-        self.sync_create_poll_state(window, cx);
-
-        let q_val = self.poll_question_input.read(cx).value().to_string();
-        let opt_vals: Vec<String> = self
-            .poll_option_inputs
-            .iter()
-            .map(|e| e.read(cx).value().to_string())
-            .collect();
-        let valid_opts = opt_vals.iter().filter(|s| !s.trim().is_empty()).count();
-        let can_submit = !q_val.trim().is_empty() && valid_opts >= 2;
-        let opt_count = self.poll_option_inputs.len();
-
-        let mut opts_col = div().flex().flex_col().gap(px(6.0));
-        for (idx, inp_ent) in self.poll_option_inputs.iter().enumerate() {
-            let view_rm = cx.entity().clone();
-            opts_col = opts_col.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(div().flex_1().min_w(px(0.0)).child(Input::new(inp_ent)))
-                    .when(opt_count > 2, |el| {
-                        el.child(
-                            div()
-                                .id(SharedString::from(format!("cpoll-rm-{idx}")))
-                                .size(px(28.0))
-                                .rounded(px(7.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(hexa(0xf05d67, 0.18)))
-                                .on_click(move |_, _, cx| {
-                                    view_rm.update(cx, |this, cx| {
-                                        if idx < this.poll_option_inputs.len()
-                                            && this.poll_option_inputs.len() > 2
-                                        {
-                                            this.poll_option_inputs.remove(idx);
-                                            if idx < this.poll_option_subs.len() {
-                                                let _ = this.poll_option_subs.remove(idx);
-                                            }
-                                            cx.notify();
-                                        }
-                                    });
-                                })
-                                .child(icon(IconKind::Close, 13.0, pal.danger)),
-                        )
-                    }),
-            );
-        }
-
-        if opt_count < 10 {
-            let view_add = cx.entity().clone();
-            opts_col = opts_col.child(action_btn(
-                "cpoll-add-opt",
-                t(lang, "+ Thêm phương án", "+ Add option"),
-                false,
-                false,
-                pal,
-                move |window, cx| {
-                    view_add.update(cx, |this, cx| {
-                        if this.poll_option_inputs.len() < 10 {
-                            let n = this.poll_option_inputs.len() + 1;
-                            let ph = format!("{} {n}", t(lang, "Phương án", "Option"));
-                            let ent = cx.new(|cx| InputState::new(window, cx).placeholder(ph));
-                            let sub =
-                                cx.subscribe_in(&ent, window, |_this, _, ev: &InputEvent, _, cx| {
-                                    if matches!(ev, InputEvent::Change) {
-                                        cx.notify();
-                                    }
-                                });
-                            let mut prev_non_empty = false;
-                            let obs = cx.observe(&ent, move |_, inp, cx| {
-                                let non_empty = !inp.read(cx).value().trim().is_empty();
-                                if non_empty != prev_non_empty {
-                                    prev_non_empty = non_empty;
-                                    cx.notify();
-                                }
-                            });
-                            this.poll_option_inputs.push(ent);
-                            this.poll_option_subs.push(sub);
-                            this.poll_option_subs.push(obs);
-                            cx.notify();
-                        }
-                    });
-                },
-            ));
-        }
-
-        let toggle_row = |id: &'static str,
-                          label: &'static str,
-                          checked: bool,
-                          on_toggle: Box<dyn Fn(&mut GlobalModalsView) + 'static>|
-         -> AnyElement {
-            let view_t = cx.entity().clone();
-            div()
-                .id(id)
-                .px(px(8.0))
-                .py(px(6.0))
-                .rounded(px(8.0))
-                .flex()
-                .items_center()
-                .gap(px(9.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(pal.surface2))
-                .on_click(move |_, _, cx| {
-                    view_t.update(cx, |this, cx| {
-                        on_toggle(this);
-                        cx.notify();
-                    });
-                })
-                .child(render_check_box(checked, pal))
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .text_color(pal.text)
-                        .child(label),
-                )
-                .into_any_element()
-        };
-
-        let st_cl1 = self.store.clone();
-        let st_cl2 = self.store.clone();
-        let st_cl3 = self.store.clone();
-        let st_create = self.store.clone();
-        let allow_multi = self.poll_allow_multi;
-        let allow_add = self.poll_allow_add;
-        let is_anon = self.poll_anonymous || self.poll_hide_voters;
-
-        let card = div()
-            .w(px(460.0))
-            .rounded(px(14.0))
-            .bg(pal.glass)
-            .border_1()
-            .border_color(pal.border_strong)
-            .shadow_lg()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(modal_header(
-                t(lang, "Tạo bình chọn nhóm", "Create group poll"),
-                pal,
-                move |_, cx| {
-                    st_cl1.update(cx, |s, cx| {
-                        s.poll_modal_open = false;
-                        s.poll_prefill = None;
-                        cx.notify();
-                    });
-                },
-            ))
-            .child(
-                div()
-                    .id("cpoll-body-scroll")
-                    .max_h(px(500.0))
-                    .overflow_y_scroll()
-                    .p(px(16.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.text2)
-                            .child(t(lang, "Chủ đề bình chọn", "Poll question")),
-                    )
-                    .child(Input::new(&self.poll_question_input))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.text2)
-                            .child(t(lang, "Các phương án", "Options")),
-                    )
-                    .child(opts_col)
-                    .child(div().w_full().h(px(1.0)).my(px(2.0)).bg(pal.border))
-                    .child(toggle_row(
-                        "cpoll-multi",
-                        t(lang, "Cho phép chọn nhiều phương án", "Allow multiple choices"),
-                        self.poll_allow_multi,
-                        Box::new(|this| this.poll_allow_multi = !this.poll_allow_multi),
-                    ))
-                    .child(toggle_row(
-                        "cpoll-allow-add",
-                        t(
-                            lang,
-                            "Cho phép thành viên thêm phương án mới",
-                            "Allow members to add options",
-                        ),
-                        self.poll_allow_add,
-                        Box::new(|this| this.poll_allow_add = !this.poll_allow_add),
-                    ))
-                    .child(toggle_row(
-                        "cpoll-hide-voters",
-                        t(lang, "Ẩn người bình chọn", "Hide voters"),
-                        self.poll_hide_voters,
-                        Box::new(|this| this.poll_hide_voters = !this.poll_hide_voters),
-                    ))
-                    .child(toggle_row(
-                        "cpoll-anon",
-                        t(lang, "Bình chọn ẩn danh", "Anonymous voting"),
-                        self.poll_anonymous,
-                        Box::new(|this| this.poll_anonymous = !this.poll_anonymous),
-                    ))
-                    .child(
-                        div()
-                            .pt(px(10.0))
-                            .border_t_1()
-                            .border_color(pal.border)
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap(px(8.0))
-                            .child(action_btn(
-                                "cpoll-cancel",
-                                t(lang, "Huỷ", "Cancel"),
-                                false,
-                                false,
-                                pal,
-                                move |_, cx| {
-                                    st_cl3.update(cx, |s, cx| {
-                                        s.poll_modal_open = false;
-                                        s.poll_prefill = None;
-                                        cx.notify();
-                                    });
-                                },
-                            ))
-                            .child(if can_submit {
-                                action_btn(
-                                    "cpoll-submit",
-                                    t(lang, "Tạo bình chọn", "Create poll"),
-                                    true,
-                                    false,
-                                    pal,
-                                    move |_, cx| {
-                                        social_actions::poll_create_now(
-                                            st_create.clone(),
-                                            gid.clone(),
-                                            q_val.clone(),
-                                            opt_vals.clone(),
-                                            allow_multi,
-                                            allow_add,
-                                            is_anon,
-                                            cx,
-                                        );
-                                    },
-                                )
-                            } else {
-                                div()
-                                    .px(px(13.0))
-                                    .py(px(7.0))
-                                    .rounded(px(9.0))
-                                    .bg(pal.surface2)
-                                    .text_size(px(13.0))
-                                    .text_color(pal.faint)
-                                    .opacity(0.6)
-                                    .child(t(lang, "Tạo bình chọn", "Create poll"))
-                                    .into_any_element()
-                            }),
-                    ),
-            );
-
-        Some(modal_backdrop(
-            "create-poll-backdrop",
-            pal,
-            move |_, cx| {
-                st_cl2.update(cx, |s, cx| {
-                    s.poll_modal_open = false;
-                    s.poll_prefill = None;
-                    cx.notify();
-                });
-            },
-            card,
-        ))
-    }
-
-    fn ensure_poll_events(
-        &mut self,
-        active_tid: &str,
-        poll_id: i64,
-        poll_rev: u64,
-        cx: &mut Context<Self>,
-    ) {
-        if poll_id <= 0 || active_tid.is_empty() {
-            return;
-        }
-        let key = (active_tid.to_string(), poll_id, poll_rev);
-        if self.poll_events_key == key {
-            return;
-        }
-        self.poll_events_key = key.clone();
-        let tid_bg = active_tid.to_string();
-        cx.spawn(async move |this, cx| {
-            let events = crate::app::spawn_bg(async move {
-                tokio::task::spawn_blocking(move || {
-                    api::poll_events_for_thread(&tid_bg, poll_id, 6)
-                })
-                .await
-                .unwrap_or_default()
-            })
-            .await
-            .unwrap_or_default();
-            let _ = this.update(cx, |view, cx| {
-                if view.poll_events_key == key {
-                    view.poll_events_cache = events;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    // -----------------------------------------------------------------------
-    // 3. PollDetailModal
-    // -----------------------------------------------------------------------
-    fn render_poll_detail_modal(
-        &mut self,
-        state: api::PollModalState,
-        lang: Lang,
-        pal: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (cur, active_tid, my_uid, poll_rev) = {
-            let s = self.store.read(cx);
-            let pid = state.poll.poll_id;
-            let cur = if pid > 0 {
-                s.poll_cache
-                    .get(&pid)
-                    .cloned()
-                    .unwrap_or_else(|| state.poll.clone())
-            } else {
-                state.poll.clone()
-            };
-            (
-                cur,
-                s.active.clone().unwrap_or_default(),
-                s.my_uid.clone(),
-                s.poll_rev,
-            )
-        };
-
-        if self.pd_poll_id != cur.poll_id {
-            self.pd_poll_id = cur.poll_id;
-            self.pd_selected = cur
-                .options
-                .iter()
-                .filter(|o| o.voted)
-                .map(|o| o.id)
-                .collect();
-            self.pd_vote_changed = false;
-            self.pd_adding = false;
-            self.pd_voter_view = None;
-            self.poll_events_key = (String::new(), 0, 0);
-            self.poll_events_cache.clear();
-            self.pd_profile_fetch_key.clear();
-        }
-        self.ensure_poll_events(&active_tid, cur.poll_id, poll_rev, cx);
-
-        let total = cur
-            .total_votes
-            .max(cur.options.iter().map(|o| o.votes).sum::<i64>());
-        let mut all_voter_ids: Vec<String> = Vec::new();
-        let mut voter_seen = HashSet::new();
-        for o in &cur.options {
-            for v in &o.voters {
-                if voter_seen.insert(v.clone()) {
-                    all_voter_ids.push(v.clone());
-                }
-            }
-        }
-        let voter_count = all_voter_ids.len() as i64;
-
-        // Batch-resolve mọi voter & người trong nhật ký hoạt động còn thiếu tên hoặc avatar
-        // ngay khi mở hộp thoại chi tiết bình chọn.
-        {
-            let mut missing_uids: Vec<String> = Vec::new();
-            {
-                let s = self.store.read(cx);
-                for uid in &all_voter_ids {
-                    let (n, av) = resolve_person_identity(s, uid, "", &self.pd_resolved_profiles);
-                    if person_needs_profile_fetch(uid, &n, &av) {
-                        missing_uids.push(uid.clone());
-                    }
-                }
-                for ev in &self.poll_events_cache {
-                    let (n, av) =
-                        resolve_person_identity(s, &ev.uid, &ev.d_name, &self.pd_resolved_profiles);
-                    if person_needs_profile_fetch(&ev.uid, &n, &av) {
-                        missing_uids.push(ev.uid.clone());
-                    }
-                }
-            }
-            if !missing_uids.is_empty() {
-                missing_uids.sort();
-                missing_uids.dedup();
-                let pkey = format!("{}:{}", cur.poll_id, missing_uids.join(","));
-                if self.pd_profile_fetch_key != pkey {
-                    self.pd_profile_fetch_key = pkey;
-                    cx.spawn(async move |this, cx| {
-                        let fetched = crate::app::spawn_bg(async move {
-                            api::resolve_user_profiles_batch(missing_uids).await
-                        })
-                        .await
-                        .unwrap_or_default();
-                        if !fetched.is_empty() {
-                            let _ = this.update(cx, |view, cx| {
-                                let mut changed = false;
-                                for (k, v) in fetched {
-                                    if view.pd_resolved_profiles.get(&k) != Some(&v) {
-                                        view.pd_resolved_profiles.insert(k, v);
-                                        changed = true;
-                                    }
-                                }
-                                if changed {
-                                    cx.notify();
-                                }
-                            });
-                        }
-                    })
-                    .detach();
-                }
-            }
-        }
-
-        let resolved_snap = self.pd_resolved_profiles.clone();
-        let store_for_resolve = self.store.clone();
-        let store_snap_resolve = move |uid: &str, hint: &str, cx: &App| -> (String, String) {
-            resolve_person_identity(store_for_resolve.read(cx), uid, hint, &resolved_snap)
-        };
-
-        let st_cl1 = self.store.clone();
-        let st_cl2 = self.store.clone();
-        let st_cl3 = self.store.clone();
-        let viewer = self.pd_voter_view;
-
-        let title = if viewer.is_some() {
-            t(lang, "Danh sách bình chọn", "Voters list")
-        } else {
-            t(lang, "Bình chọn", "Poll")
-        };
-
-        let mut body = div()
-            .id("pd-body-scroll")
-            .max_h(px(460.0))
-            .overflow_y_scroll()
-            .p(px(16.0))
-            .flex()
-            .flex_col()
-            .gap(px(10.0));
-
-        if let Some(vid) = viewer {
-            let view_back = cx.entity().clone();
-            let sub_title = if vid == 0 {
-                t(lang, "Tất cả người bình chọn", "All voters").to_string()
-            } else {
-                cur.options
-                    .iter()
-                    .find(|o| o.id == vid)
-                    .map(|o| o.content.clone())
-                    .unwrap_or_default()
-            };
-            body = body.child(
-                div()
-                    .id("pd-voter-back")
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .cursor_pointer()
-                    .on_click(move |_, _, cx| {
-                        view_back.update(cx, |this, cx| {
-                            this.pd_voter_view = None;
-                            cx.notify();
-                        });
-                    })
-                    .child(icon(IconKind::ChevronLeft, 15.0, pal.accent_fg))
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.text)
-                            .child(sub_title),
-                    ),
-            );
-
-            let target_uids: Vec<String> = if vid == 0 {
-                all_voter_ids.clone()
-            } else {
-                cur.options
-                    .iter()
-                    .find(|o| o.id == vid)
-                    .map(|o| o.voters.clone())
-                    .unwrap_or_default()
-            };
-
-            if target_uids.is_empty() {
-                body = body.child(
-                    div()
-                        .py(px(18.0))
-                        .text_center()
-                        .text_size(px(12.5))
-                        .text_color(pal.muted)
-                        .child(t(lang, "Chưa có ai bình chọn", "No votes yet")),
-                );
-            } else {
-                for (vi, vuid) in target_uids.iter().enumerate() {
-                    let (mut vname, vav) = store_snap_resolve(vuid, "", cx);
-                    if vuid == &my_uid {
-                        let you = t(lang, "Bạn", "You");
-                        if vname.is_empty() {
-                            vname = you.to_string();
-                        } else if !vname.contains(you) {
-                            vname = format!("{vname} ({you})");
-                        }
-                    }
-                    let choices: Vec<String> = if vid == 0 {
-                        cur.options
-                            .iter()
-                            .filter(|o| o.voters.iter().any(|x| x == vuid))
-                            .map(|o| o.content.clone())
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    let st_p = self.store.clone();
-                    let u_c = vuid.clone();
-                    let n_c = vname.clone();
-                    let a_c = vav.clone();
-
-                    body = body.child(
-                        div()
-                            .id(SharedString::from(format!("pd-vrow-{vi}")))
-                            .px(px(9.0))
-                            .py(px(7.0))
-                            .rounded(px(9.0))
-                            .bg(pal.surface2)
-                            .flex()
-                            .items_center()
-                            .gap(px(9.0))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(pal.surface3))
-                            .on_click(move |_, _, cx| {
-                                if !u_c.is_empty() && u_c != "0" {
-                                    social_actions::open_person_card(
-                                        st_p.clone(),
-                                        api::GroupMember {
-                                            uid: u_c.clone(),
-                                            name: n_c.clone(),
-                                            avatar: a_c.clone(),
-                                            ..Default::default()
-                                        },
-                                        cx,
-                                    );
-                                }
-                            })
-                            .child(render_avatar(
-                                &self.store,
-                                &vav,
-                                &vname,
-                                28.0,
-                                false,
-                                pal,
-                                cx,
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(pal.text)
-                                            .truncate()
-                                            .child(vname),
-                                    )
-                                    .when(!choices.is_empty(), |el| {
-                                        el.child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .text_color(pal.muted)
-                                                .truncate()
-                                                .child(choices.join(" · ")),
-                                        )
-                                    }),
-                            ),
-                    );
-                }
-            }
-        } else {
-            // Màn chính chi tiết bình chọn
-            body = body.child(
-                div()
-                    .text_size(px(15.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(pal.text)
-                    .child(cur.question.clone()),
-            );
-            if !state.creator.is_empty() {
-                body = body.child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(pal.muted)
-                        .child(format!(
-                            "{} {}",
-                            t(lang, "Tạo bởi", "Created by"),
-                            state.creator
-                        )),
-                );
-            }
-
-            let mut meta_badges = div().flex().flex_wrap().items_center().gap(px(6.0));
-            if cur.allow_multi {
-                meta_badges = meta_badges.child(pill_badge(
-                    t(lang, "Chọn nhiều phương án", "Multiple choice"),
-                    pal.accent_soft,
-                    pal.accent_fg,
-                ));
-            }
-            if cur.is_anonymous {
-                meta_badges = meta_badges.child(pill_badge(
-                    t(lang, "Ẩn danh", "Anonymous"),
-                    pal.surface3,
-                    pal.text2,
-                ));
-            }
-            if cur.closed {
-                meta_badges = meta_badges.child(pill_badge(
-                    t(lang, "Đã khoá", "Closed"),
-                    hexa(0xf05d67, 0.16),
-                    pal.danger,
-                ));
-            }
-            body = body.child(meta_badges);
-
-            let view_all_v = cx.entity().clone();
-            let stats_txt = if lang.is_en() {
-                format!("{voter_count} voters, {total} votes")
-            } else {
-                format!("{voter_count} người bình chọn, {total} lượt bình chọn")
-            };
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .id("pd-stats-btn")
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(pal.accent_fg)
-                            .when(!cur.is_anonymous, |el| {
-                                el.cursor_pointer().on_click(move |_, _, cx| {
-                                    view_all_v.update(cx, |this, cx| {
-                                        this.pd_voter_view = Some(0);
-                                        cx.notify();
-                                    });
-                                })
-                            })
-                            .child(stats_txt)
-                            .when(!cur.is_anonymous, |el| {
-                                el.child(icon(IconKind::ChevronRight, 12.0, pal.accent_fg))
-                            }),
-                    )
-                    .when(self.pd_vote_changed, |el| {
-                        el.child(pill_badge(
-                            t(lang, "Bạn đã đổi lựa chọn", "Vote changed"),
-                            pal.accent_soft,
-                            pal.accent_fg,
-                        ))
-                    }),
-            );
-
-            // Danh sách phương án với thanh fill %
-            for (oi, opt) in cur.options.iter().enumerate() {
-                let oid = opt.id;
-                let pct = if total > 0 {
-                    ((opt.votes as f32) / (total as f32)).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let pct_i = (pct * 100.0).round() as i32;
-                let is_sel = self.pd_selected.contains(&oid);
-                let closed = cur.closed;
-                let allow_multi = cur.allow_multi;
-                let view_sel = cx.entity().clone();
-                let view_voters = cx.entity().clone();
-
-                let mut av_stack = div().flex().items_center().pl(px(6.0));
-                if opt.votes > 0 && !cur.is_anonymous {
-                    for (ai, vuid) in opt.voters.iter().take(3).enumerate() {
-                        let (vn, va) = store_snap_resolve(vuid, "", cx);
-                        av_stack = av_stack.child(
-                            div()
-                                .when(ai > 0, |el| el.ml(px(-6.0)))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(if is_sel {
-                                    hexa(0x0b7cff, 0.45)
-                                } else {
-                                    pal.surface2
-                                })
-                                .child(render_avatar(
-                                    &self.store,
-                                    &va,
-                                    &vn,
-                                    19.0,
-                                    false,
-                                    pal,
-                                    cx,
-                                )),
-                        );
-                    }
-                }
-
-                body = body.child(
-                    div()
-                        .id(SharedString::from(format!("pd-opt-{oi}")))
-                        .relative()
-                        .w_full()
-                        .min_h(px(40.0))
-                        .rounded(px(10.0))
-                        .bg(pal.surface2)
-                        .border_1()
-                        .border_color(if is_sel { pal.accent } else { pal.border })
-                        .overflow_hidden()
-                        .when(!closed, |el| {
-                            el.cursor_pointer().on_click(move |_, _, cx| {
-                                view_sel.update(cx, |this, cx| {
-                                    if allow_multi {
-                                        if !this.pd_selected.remove(&oid) {
-                                            this.pd_selected.insert(oid);
-                                        }
-                                    } else if this.pd_selected.contains(&oid) {
-                                        this.pd_selected.remove(&oid);
-                                    } else {
-                                        this.pd_selected.clear();
-                                        this.pd_selected.insert(oid);
-                                    }
-                                    cx.notify();
-                                });
-                            })
-                        })
-                        .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .bottom_0()
-                                .w(relative(pct))
-                                .bg(if is_sel {
-                                    hexa(0x0b7cff, if pal.is_dark { 0.24 } else { 0.16 })
-                                } else {
-                                    hexa(0x0b7cff, if pal.is_dark { 0.10 } else { 0.08 })
-                                }),
-                        )
-                        .child(
-                            div()
-                                .relative()
-                                .w_full()
-                                .px(px(10.0))
-                                .py(px(8.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(9.0))
-                                .child(render_radio_box(is_sel, allow_multi, pal))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.0))
-                                        .text_size(px(13.0))
-                                        .font_weight(if is_sel {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::NORMAL
-                                        })
-                                        .text_color(pal.text)
-                                        .child(opt.content.clone()),
-                                )
-                                .when(opt.votes > 0 && !cur.is_anonymous, |el| {
-                                    el.child(
-                                        div()
-                                            .id(SharedString::from(format!("pd-opt-v-{oi}")))
-                                            .cursor_pointer()
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation();
-                                            })
-                                            .on_click(move |_, _, cx| {
-                                                cx.stop_propagation();
-                                                view_voters.update(cx, |this, cx| {
-                                                    this.pd_voter_view = Some(oid);
-                                                    cx.notify();
-                                                });
-                                            })
-                                            .child(av_stack),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(pal.text2)
-                                        .child(format!("{} ({pct_i}%)", opt.votes)),
-                                ),
-                        ),
-                );
-            }
-
-            // Thêm lựa chọn mới (Enter submit)
-            if cur.allow_add && !cur.closed && cur.poll_id > 0 {
-                if self.pd_adding {
-                    let view_sub = cx.entity().clone();
-                    let view_can = cx.entity().clone();
-                    body = body.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .child(Input::new(&self.poll_add_opt_input)),
-                            )
-                            .child(action_btn(
-                                "pd-add-ok",
-                                t(lang, "Thêm", "Add"),
-                                true,
-                                false,
-                                pal,
-                                move |window, cx| {
-                                    view_sub.update(cx, |this, cx| {
-                                        this.submit_poll_add_option(window, cx);
-                                    });
-                                },
-                            ))
-                            .child(action_btn(
-                                "pd-add-cancel",
-                                t(lang, "Huỷ", "Cancel"),
-                                false,
-                                false,
-                                pal,
-                                move |_, cx| {
-                                    view_can.update(cx, |this, cx| {
-                                        this.pd_adding = false;
-                                        cx.notify();
-                                    });
-                                },
-                            )),
-                    );
-                } else {
-                    let view_open_add = cx.entity().clone();
-                    body = body.child(action_btn(
-                        "pd-open-add-btn",
-                        t(lang, "+ Thêm lựa chọn", "+ Add option"),
-                        false,
-                        false,
-                        pal,
-                        move |_, cx| {
-                            view_open_add.update(cx, |this, cx| {
-                                this.pd_adding = true;
-                                cx.notify();
-                            });
-                        },
-                    ));
-                }
-            }
-
-            // Nhật ký hoạt động bình chọn gần đây (đọc từ cache tải nền, không chặn UI thread)
-            if cur.poll_id > 0 && !active_tid.is_empty() && !self.poll_events_cache.is_empty() {
-                let mut ev_box = div()
-                    .pt(px(8.0))
-                    .border_t_1()
-                    .border_color(pal.border)
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.muted)
-                            .child(t(lang, "Hoạt động gần đây", "Recent activity")),
-                    );
-                for ev in &self.poll_events_cache {
-                    let (ev_name, ev_av) = store_snap_resolve(&ev.uid, &ev.d_name, cx);
-                    let lbl = match ev.kind {
-                        "create" => t(lang, "đã tạo bình chọn", "created the poll"),
-                        "vote" => t(lang, "đã bình chọn", "voted"),
-                        "change" => t(lang, "đã đổi lựa chọn", "changed vote"),
-                        _ => t(lang, "đã thêm phương án", "added an option"),
-                    };
-                    ev_box = ev_box.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.0))
-                            .child(render_avatar(
-                                &self.store,
-                                &ev_av,
-                                &ev_name,
-                                20.0,
-                                false,
-                                pal,
-                                cx,
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_size(px(11.5))
-                                    .text_color(pal.text2)
-                                    .truncate()
-                                    .child(format!("{ev_name} {lbl}")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(pal.muted)
-                                    .child(fmt_rel_time(ev.ts, lang)),
-                            ),
-                    );
-                }
-                body = body.child(ev_box);
-            }
-        }
-
-        // Footer actions
-        let mut foot = div()
-            .px(px(16.0))
-            .py(px(12.0))
-            .border_t_1()
-            .border_color(pal.border)
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0));
-
-        if viewer.is_none() {
-            let st_copy = self.store.clone();
-            let poll_copy = cur.clone();
-            let mut left_acts = div().flex().items_center().gap(px(6.0)).child(action_btn(
-                "pd-copy-btn",
-                t(lang, "Tạo tương tự", "Duplicate"),
-                false,
-                false,
-                pal,
-                move |_, cx| {
-                    st_copy.update(cx, |s, cx| {
-                        s.poll_detail_modal = None;
-                        cx.notify();
-                    });
-                    social_actions::poll_copy_new(st_copy.clone(), poll_copy.clone(), cx);
-                },
-            ));
-            if !cur.closed && cur.poll_id > 0 {
-                let st_lock = self.store.clone();
-                let pid_l = cur.poll_id;
-                left_acts = left_acts.child(action_btn(
-                    "pd-lock-btn",
-                    t(lang, "Khoá", "Close poll"),
-                    false,
-                    true,
-                    pal,
-                    move |_, cx| {
-                        social_actions::poll_lock_now(st_lock.clone(), pid_l, cx);
-                    },
-                ));
-            }
-
-            let mut right_acts = div().flex().items_center().gap(px(6.0));
-            if !cur.closed && cur.poll_id > 0 {
-                let view_vote = cx.entity().clone();
-                let pid_v = cur.poll_id;
-                let prev_ids: HashSet<i64> = cur
-                    .options
-                    .iter()
-                    .filter(|o| o.voted)
-                    .map(|o| o.id)
-                    .collect();
-                let next_ids: Vec<i64> = {
-                    let mut v: Vec<i64> = self.pd_selected.iter().copied().collect();
-                    v.sort_unstable();
-                    v
-                };
-                let changed = !prev_ids.is_empty() && prev_ids != self.pd_selected;
-                right_acts = right_acts.child(action_btn(
-                    "pd-vote-btn",
-                    t(lang, "Bình chọn", "Vote"),
-                    true,
-                    false,
-                    pal,
-                    move |_, cx| {
-                        view_vote.update(cx, |this, cx| {
-                            if changed {
-                                this.pd_vote_changed = true;
-                            }
-                            social_actions::poll_vote_now(
-                                this.store.clone(),
-                                pid_v,
-                                next_ids.clone(),
-                                cx,
-                            );
-                            cx.notify();
-                        });
-                    },
-                ));
-            }
-            right_acts = right_acts.child(action_btn(
-                "pd-close-btn",
-                t(lang, "Đóng", "Close"),
-                false,
-                false,
-                pal,
-                move |_, cx| {
-                    st_cl3.update(cx, |s, cx| {
-                        s.poll_detail_modal = None;
-                        s.poll_detail_edit = false;
-                        cx.notify();
-                    });
-                },
-            ));
-            foot = foot.child(left_acts).child(right_acts);
-        } else {
-            foot = foot.child(div()).child(action_btn(
-                "pd-vclose-btn",
-                t(lang, "Đóng", "Close"),
-                false,
-                false,
-                pal,
-                move |_, cx| {
-                    st_cl3.update(cx, |s, cx| {
-                        s.poll_detail_modal = None;
-                        s.poll_detail_edit = false;
-                        cx.notify();
-                    });
-                },
-            ));
-        }
-
-        let card = div()
-            .w(px(460.0))
-            .rounded(px(14.0))
-            .bg(pal.glass)
-            .border_1()
-            .border_color(pal.border_strong)
-            .shadow_lg()
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .child(modal_header(title, pal, move |_, cx| {
-                st_cl1.update(cx, |s, cx| {
-                    s.poll_detail_modal = None;
-                    s.poll_detail_edit = false;
-                    cx.notify();
-                });
-            }))
-            .child(body)
-            .child(foot);
-
-        modal_backdrop(
-            "poll-detail-backdrop",
-            pal,
-            move |_, cx| {
-                st_cl2.update(cx, |s, cx| {
-                    s.poll_detail_modal = None;
-                    s.poll_detail_edit = false;
-                    cx.notify();
-                });
-            },
-            card,
-        )
-    }
-
-    // -----------------------------------------------------------------------
-    // 4. HideConvModal + Visual 4-box PinPad
+    // 2. HideConvModal + Visual 4-box PinPad
     // -----------------------------------------------------------------------
     fn render_hide_conv_modal(
         &mut self,
@@ -2628,7 +1319,7 @@ impl GlobalModalsView {
     }
 
     // -----------------------------------------------------------------------
-    // 5. ConfirmThreadModal (Delete / Leave / Disperse)
+    // 3. ConfirmThreadModal (Delete / Leave / Disperse)
     // -----------------------------------------------------------------------
     fn render_confirm_thread_modal(
         &self,
@@ -2773,7 +1464,7 @@ impl GlobalModalsView {
     }
 
     // -----------------------------------------------------------------------
-    // 6. AddToGroupModal
+    // 4. AddToGroupModal
     // -----------------------------------------------------------------------
     fn render_add_to_group_modal(
         &mut self,
@@ -3353,7 +2044,7 @@ impl GlobalModalsView {
     }
 
     // -----------------------------------------------------------------------
-    // 7. ReminderDetailModal
+    // 5. ReminderDetailModal
     // -----------------------------------------------------------------------
     fn render_reminder_detail_modal(
         &mut self,
@@ -3710,7 +2401,7 @@ impl GlobalModalsView {
     }
 
     // -----------------------------------------------------------------------
-    // 8. StickerPackPreviewModal
+    // 6. StickerPackPreviewModal
     // -----------------------------------------------------------------------
     fn render_sticker_pack_preview_modal(
         &self,
@@ -3915,7 +2606,7 @@ impl GlobalModalsView {
     }
 
     // -----------------------------------------------------------------------
-    // 9. MsgPreviewModal
+    // 7. MsgPreviewModal
     // -----------------------------------------------------------------------
     fn render_msg_preview_modal(
         &self,
@@ -4175,7 +2866,7 @@ impl GlobalModalsView {
     }
 
     // -----------------------------------------------------------------------
-    // 10. LogoutConfirmModal
+    // 8. LogoutConfirmModal
     // -----------------------------------------------------------------------
     fn render_logout_confirm_modal(&self, wipe: bool, lang: Lang, pal: Palette) -> AnyElement {
         let st1 = self.store.clone();
@@ -4298,7 +2989,7 @@ impl GlobalModalsView {
     }
 
     // =========================================================================
-    // 11. LabelManagerModal — Quản lý thẻ phân loại (Tạo / Đổi tên / Đổi màu / Xoá)
+    // 9. LabelManagerModal — Quản lý thẻ phân loại (Tạo / Đổi tên / Đổi màu / Xoá)
     // =========================================================================
 
     fn persist_labels(&mut self, next_labels: Vec<api::ConvLabel>, cx: &mut Context<Self>) {
@@ -4682,10 +3373,8 @@ impl Render for GlobalModalsView {
             pal,
             forward_indices,
             forward_media,
-            poll_modal_open,
             reminder_modal_open,
             todo_modal_open,
-            poll_detail_modal,
             hide_conv_for,
             confirm_thread_act,
             add_to_group_for,
@@ -4709,10 +3398,8 @@ impl Render for GlobalModalsView {
                 palette(&s.shell_settings.theme),
                 fwd,
                 s.forward_media.clone(),
-                s.poll_modal_open,
                 s.reminder_modal_open,
                 s.todo_modal_open,
-                s.poll_detail_modal.clone(),
                 s.hide_conv_for.clone(),
                 s.confirm_thread_act.clone(),
                 s.add_to_group_for.clone(),
@@ -4729,8 +3416,6 @@ impl Render for GlobalModalsView {
             self.last_lang = lang;
             let fwd_s = self.forward_search_input.clone();
             let fwd_n = self.forward_note_input.clone();
-            let pq = self.poll_question_input.clone();
-            let pa = self.poll_add_opt_input.clone();
             let rem_e = self.rem_edit_input.clone();
             let rem_c = self.rem_create_input.clone();
             let todo_c = self.todo_create_input.clone();
@@ -4754,24 +3439,6 @@ impl Render for GlobalModalsView {
                             lang,
                             "Nhập tin nhắn kèm theo (tuỳ chọn)…",
                             "Add a companion message (optional)…",
-                        ),
-                        window,
-                        cx,
-                    );
-                });
-                pq.update(cx, |i, cx| {
-                    i.set_placeholder(
-                        t(lang, "Đặt câu hỏi bình chọn…", "Ask a question…"),
-                        window,
-                        cx,
-                    );
-                });
-                pa.update(cx, |i, cx| {
-                    i.set_placeholder(
-                        t(
-                            lang,
-                            "Tên lựa chọn mới… (Enter để thêm)",
-                            "New option… (Press Enter to add)",
                         ),
                         window,
                         cx,
@@ -4825,19 +3492,11 @@ impl Render for GlobalModalsView {
                 layers.push(el);
             }
         }
-        if poll_modal_open {
-            if let Some(el) = self.render_create_poll_modal(lang, pal, window, cx) {
-                layers.push(el);
-            }
-        }
         if reminder_modal_open {
             layers.push(self.render_create_reminder_modal(lang, pal, window, cx));
         }
         if todo_modal_open {
             layers.push(self.render_create_todo_modal(lang, pal, window, cx));
-        }
-        if let Some(pd) = poll_detail_modal {
-            layers.push(self.render_poll_detail_modal(pd, lang, pal, cx));
         }
         if let Some((tid, name)) = hide_conv_for {
             layers.push(self.render_hide_conv_modal(tid, name, lang, pal, window, cx));

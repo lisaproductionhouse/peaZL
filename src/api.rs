@@ -1969,13 +1969,7 @@ pub fn message_from_row(v: &Value) -> Message {
                     ..Default::default()
                 });
             } else if action.eq_ignore_ascii_case("zinstant.bankcard") {
-                let data_url = params
-                    .pointer("/pcItem/data_url")
-                    .or_else(|| params.pointer("/item/data_url"))
-                    .or_else(|| params.pointer("/bubbleItem/data_url"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
+                // Thẻ tài khoản ngân hàng (VietQR) không được vẽ: chỉ hiện nhãn chữ + lời nhắn kèm theo.
                 let custom_msg = params
                     .pointer("/customMsg/msg")
                     .and_then(Value::as_str)
@@ -1983,16 +1977,11 @@ pub fn message_from_row(v: &Value) -> Message {
                     .trim()
                     .to_string();
                 rich = None;
-                attachment = Some(Attachment {
-                    kind: "bank".into(),
-                    url: data_url,
-                    thumb: String::new(),
-                    href: String::new(),
-                    title: "Tài khoản ngân hàng".into(),
-                    size: 0,
-                    detail: custom_msg,
-                    ..Default::default()
-                });
+                text = if custom_msg.is_empty() {
+                    "[Tài khoản ngân hàng]".to_string()
+                } else {
+                    format!("[Tài khoản ngân hàng] {custom_msg}")
+                };
             } else {
                 let thumb = str_of(&c, "thumb");
                 let href = str_of(&c, "href");
@@ -2921,36 +2910,17 @@ pub async fn send_text_full(
 }
 
 pub async fn mark_seen(tid: &str) -> Result<(), String> {
-    let cfg = crate::system::window_state::settings();
-    if cfg.hide_delivered && cfg.hide_seen {
-        tracing::debug!("[privacy] blocked deliveredv2 + seenv2 for thread={tid}");
-        return Ok(());
-    }
     let tid = tid.to_string();
     tokio::spawn(async move {
-        if !cfg.hide_delivered {
-            core().mark_delivered(&tid, &[]).await.ok();
-        } else {
-            tracing::debug!("[privacy] blocked deliveredv2 for thread={tid}");
-        }
-        if !cfg.hide_seen {
-            core().mark_seen(&tid, &[]).await.map(|_| ())
-        } else {
-            tracing::debug!("[privacy] blocked seenv2 for thread={tid}");
-            Ok(())
-        }
+        core().mark_delivered(&tid, &[]).await.ok();
+        core().mark_seen(&tid, &[]).await.map(|_| ())
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-/// Gửi ACK Đã nhận (`deliveredv2`) ở nền khi có tin nhắn mới đến qua WS
-/// (tôn trọng cài đặt Riêng tư `hide_delivered`).
+/// Gửi ACK Đã nhận (`deliveredv2`) ở nền khi có tin nhắn mới đến qua WS.
 pub async fn mark_delivered_bg(tid: &str) {
-    if crate::system::window_state::settings().hide_delivered {
-        tracing::debug!("[privacy] blocked background deliveredv2 for thread={tid}");
-        return;
-    }
     let _ = core().mark_delivered(tid, &[]).await;
 }
 
@@ -3143,16 +3113,10 @@ pub async fn clear_unread_local_if_latest(tid: &str, msg_ts: i64) {
 }
 
 pub async fn typing(tid: &str) {
-    if crate::system::window_state::settings().hide_typing {
-        return;
-    }
     let _ = core().typing_start(tid).await;
 }
 
 pub async fn typing_stop(tid: &str) {
-    if crate::system::window_state::settings().hide_typing {
-        return;
-    }
     let _ = core().typing_stop(tid).await;
 }
 
@@ -3527,177 +3491,6 @@ pub async fn save_media_to_cloud(cloud_id: &str, url: &str, filename: &str) -> R
     res
 }
 
-// ---------------------------------------------------------------------------
-// Bình chọn nhóm (Group Poll — opcode 12080..12089)
-// ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PollOption {
-    pub id: i64,
-    pub content: String,
-    pub votes: i64,
-    pub voted: bool,
-    pub voters: Vec<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PollInfo {
-    pub poll_id: i64,
-    pub question: String,
-    pub options: Vec<PollOption>,
-    pub allow_multi: bool,
-    pub allow_add: bool,
-    pub is_anonymous: bool,
-    pub closed: bool,
-    pub total_votes: i64,
-    pub expired_time: i64,
-}
-
-/// Cập nhật lạc quan (optimistic) ngay trên UI trước khi server trả về:
-/// đặt lại `voted` + cộng/trừ `votes` theo danh sách option id mới.
-pub fn poll_apply_vote(poll: &mut PollInfo, ids: &[i64]) {
-    for o in poll.options.iter_mut() {
-        let want = ids.contains(&o.id);
-        if o.voted != want {
-            o.voted = want;
-            if want {
-                o.votes += 1;
-            } else {
-                o.votes = (o.votes - 1).max(0);
-            }
-        }
-    }
-    poll.total_votes = poll.options.iter().map(|o| o.votes).sum();
-}
-
-/// Trạng thái mở modal "Bình chọn": dữ liệu poll + tin nhắn gốc
-/// (để ghim/gửi vào nhóm) + tên người tạo.
-#[derive(Clone, PartialEq, Debug, Default)]
-pub struct PollModalState {
-    pub poll: PollInfo,
-    pub msg: Message,
-    pub creator: String,
-}
-
-pub fn parse_poll_value(v: &Value) -> Option<PollInfo> {
-    // Tin `group.poll` (create/vote) chỉ mang `params` là chuỗi JSON escape —
-    // mở lớp đó trước, nếu không thì bubble rơi "[Tin nhắn]".
-    let inner = v
-        .get("params")
-        .and_then(|x| x.as_str())
-        .and_then(|s| serde_json::from_str::<Value>(s).ok());
-    let root = v
-        .get("poll_detail")
-        .or_else(|| v.get("pollDetail"))
-        .or_else(|| v.get("data"))
-        .filter(|x| x.is_object())
-        .or_else(|| {
-            inner.as_ref().filter(|p| {
-                p.get("pollId").is_some()
-                    || p.get("poll_id").is_some()
-                    || p.get("question").is_some()
-            })
-        })
-        .unwrap_or(v);
-    let poll_id = num_of(root, "poll_id").max(num_of(root, "pollId")).max(num_of(root, "id"));
-    let question = str_of(root, "question")
-        .non_empty()
-        .or_else(|| str_of(root, "title").non_empty())
-        .unwrap_or_default();
-    if poll_id <= 0 && question.is_empty() {
-        return None;
-    }
-    let opts_raw = root
-        .get("options")
-        .or_else(|| root.get("option_list"))
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut options = Vec::new();
-    let mut sum_votes = 0i64;
-    for (idx, o) in opts_raw.iter().enumerate() {
-        let oid = num_of(o, "option_id")
-            .max(num_of(o, "optionId"))
-            .max(num_of(o, "id"));
-        let oid = if oid > 0 { oid } else { (idx + 1) as i64 };
-        let content = str_of(o, "content")
-            .non_empty()
-            .or_else(|| str_of(o, "title").non_empty())
-            .or_else(|| o.as_str().map(str::to_string))
-            .unwrap_or_default();
-        if content.is_empty() {
-            continue;
-        }
-        let voters: Vec<String> = o
-            .get("voters")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|x| {
-                        x.as_str()
-                            .map(str::to_string)
-                            .or_else(|| x.as_i64().map(|n| n.to_string()))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let votes = num_of(o, "votes")
-            .max(num_of(o, "vote_count"))
-            .max(voters.len() as i64);
-        sum_votes += votes;
-        options.push(PollOption {
-            id: oid,
-            content,
-            votes,
-            voted: bool_of(o, "voted"),
-            voters,
-        });
-    }
-    let total_votes = num_of(root, "total_vote")
-        .max(num_of(root, "totalVote"))
-        .max(sum_votes);
-    Some(PollInfo {
-        poll_id,
-        question,
-        options,
-        allow_multi: bool_of(root, "allow_multi_choices") || bool_of(root, "allowMultiChoices"),
-        allow_add: bool_of(root, "allow_add_new_option") || bool_of(root, "allowAddNewOption"),
-        is_anonymous: bool_of(root, "is_anonymous") || bool_of(root, "isAnonymous"),
-        closed: bool_of(root, "is_closed") || bool_of(root, "isClosed") || num_of(root, "status") == 2,
-        total_votes,
-        expired_time: num_of(root, "expired_time").max(num_of(root, "expiredTime")),
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn poll_create(
-    group_id: &str,
-    question: &str,
-    options: &[String],
-    allow_multi: bool,
-    allow_add: bool,
-    hide_preview: bool,
-    is_anonymous: bool,
-    expired_time: i64,
-) -> Result<PollInfo, String> {
-    let v = core()
-        .poll_create(
-            group_id,
-            question,
-            options,
-            allow_multi,
-            allow_add,
-            hide_preview,
-            is_anonymous,
-            expired_time,
-        )
-        .await?;
-    Ok(parse_poll_value(&v).unwrap_or(PollInfo {
-        question: question.to_string(),
-        ..Default::default()
-    }))
-}
-
 /// Tên hiển thị của uid (ưu tiên RAM cache, fallback DB đã nhớ).
 pub fn user_name_of(uid: &str) -> String {
     let key = uid.trim();
@@ -3713,198 +3506,6 @@ pub fn user_name_of(uid: &str) -> String {
         .cloned()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| key.to_string())
-}
-
-pub async fn poll_detail(poll_id: i64) -> Result<PollInfo, String> {
-    let v = core().poll_detail(poll_id).await?;
-    parse_poll_value(&v).ok_or_else(|| "Không đọc được chi tiết bình chọn".to_string())
-}
-
-/// Lịch sử bình chọn của nhóm: quét DB + parse đầy đủ để panel info hiển thị.
-/// Tin `group.poll` (create/vote) chỉ mang `params{pollId,question,...}` —
-/// chi tiết options phải fetch qua `poll_detail` khi mở.
-pub fn polls_for_thread(tid: &str) -> Vec<PollHistoryEntry> {
-    let mut by_id: HashMap<i64, PollHistoryEntry> = HashMap::new();
-    for (ts, content) in core().db.polls_for_thread(tid, 160) {
-        // Duyệt cả chuỗi JSON lồng (content.params là chuỗi escape).
-        let mut candidates: Vec<serde_json::Value> = Vec::new();
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) {
-            candidates.push(v.clone());
-            // `params` là chuỗi JSON escape — unwrap thêm 1 lớp.
-            if let Some(s) = v.get("params").and_then(|x| x.as_str()) {
-                if let Ok(p) = serde_json::from_str::<serde_json::Value>(s) {
-                    candidates.push(p);
-                }
-            }
-            // deep: mọi chuỗi JSON lồng trong object.
-            fn collect(v: &serde_json::Value, out: &mut Vec<serde_json::Value>) {
-                if let serde_json::Value::String(s) = v {
-                    let t = s.trim_start();
-                    if t.starts_with('{') || t.starts_with('[') {
-                        if let Ok(p) = serde_json::from_str::<serde_json::Value>(t) {
-                            if p.get("pollId").is_some() || p.get("poll_id").is_some() {
-                                out.push(p.clone());
-                            }
-                            collect(&p, out);
-                        }
-                    }
-                } else if let serde_json::Value::Object(m) = v {
-                    for x in m.values() {
-                        collect(x, out);
-                    }
-                } else if let serde_json::Value::Array(a) = v {
-                    for x in a {
-                        collect(x, out);
-                    }
-                }
-            }
-            let mut deep: Vec<serde_json::Value> = Vec::new();
-            collect(&v, &mut deep);
-            candidates.extend(deep);
-        }
-        let mut picked: Option<PollInfo> = None;
-        for c in candidates {
-            if let Some(p) = parse_poll_value(&c) {
-                if p.poll_id > 0 {
-                    let better = match &picked {
-                        None => true,
-                        Some(cur) => {
-                            (!p.question.trim().is_empty() && cur.question.trim().is_empty())
-                                || p.options.len() > cur.options.len()
-                                || p.total_votes > cur.total_votes
-                        }
-                    };
-                    if better {
-                        picked = Some(p);
-                    }
-                }
-            }
-        }
-        if let Some(p) = picked {
-            // Hợp nhất theo `poll_id`: tin vote sau chỉ có `pollId` không được xoá mất
-            // `question`/`options` của tin tạo bình chọn gốc!
-            by_id
-                .entry(p.poll_id)
-                .and_modify(|cur| {
-                    if cur.poll.question.trim().is_empty() && !p.question.trim().is_empty() {
-                        cur.poll.question = p.question.clone();
-                    }
-                    if p.options.len() > cur.poll.options.len() {
-                        cur.poll.options = p.options.clone();
-                    }
-                    let sum_votes: i64 = cur.poll.options.iter().map(|o| o.votes).sum();
-                    cur.poll.total_votes = cur.poll.total_votes.max(p.total_votes).max(sum_votes);
-                    cur.poll.allow_multi = cur.poll.allow_multi || p.allow_multi;
-                    cur.poll.allow_add = cur.poll.allow_add || p.allow_add;
-                    cur.poll.is_anonymous = cur.poll.is_anonymous || p.is_anonymous;
-                    cur.poll.closed = cur.poll.closed || p.closed;
-                    // Giữ `ts` mới nhất khi chưa có question, hoặc ưu tiên `ts` tin có question
-                    // để "Tìm lại vị trí" nhảy trúng thẻ bình chọn gốc trong chat.
-                    if !p.question.trim().is_empty() && (cur.ts == 0 || ts < cur.ts) {
-                        cur.ts = ts;
-                    } else if cur.ts == 0 {
-                        cur.ts = ts;
-                    }
-                })
-                .or_insert_with(|| {
-                    let mut p = p;
-                    let sum_votes: i64 = p.options.iter().map(|o| o.votes).sum();
-                    p.total_votes = p.total_votes.max(sum_votes);
-                    PollHistoryEntry { poll: p, ts }
-                });
-        }
-    }
-    let mut out: Vec<PollHistoryEntry> = by_id.into_values().collect();
-    out.sort_by_key(|e| std::cmp::Reverse(e.ts));
-    out.truncate(30);
-    out
-}
-
-pub struct PollHistoryEntry {
-    pub poll: PollInfo,
-    pub ts: i64,
-}
-
-/// Một dòng nhật ký hoạt động bình chọn (từ tin `group.poll` trong lịch sử):
-/// ai tạo / tham gia / đổi lựa chọn / thêm lựa chọn, lúc nào.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PollEvent {
-    pub ts: i64,
-    pub uid: String,
-    pub d_name: String,
-    /// "create" | "vote" | "change" | "add_option"
-    pub kind: &'static str,
-    pub question: String,
-}
-
-/// Nhật ký hoạt động của 1 bình chọn trong nhóm: quét tin `group.poll`
-/// (params chứa uid/dName/template msg) — đây là nguồn duy nhất cho
-/// "ai đã đổi lựa chọn lúc nào" vì API detail chỉ trả trạng thái sau cùng.
-pub fn poll_events_for_thread(tid: &str, poll_id: i64, limit: usize) -> Vec<PollEvent> {
-    let mut out: Vec<PollEvent> = Vec::new();
-    for (ts, content) in core().db.polls_for_thread(tid, 300) {
-        let Ok(v) = serde_json::from_str::<Value>(&content) else { continue };
-        // `params` là chuỗi JSON escape — unwrap 1 lớp.
-        let Some(p) = v
-            .get("params")
-            .and_then(|x| x.as_str())
-            .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        else {
-            continue;
-        };
-        if num_of(&p, "pollId").max(num_of(&p, "poll_id")) != poll_id {
-            continue;
-        }
-        let vi = p
-            .get("msg")
-            .and_then(|m| m.get("vi"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let kind: &'static str = if vi.contains("tạo cuộc bình chọn") {
-            "create"
-        } else if vi.contains("đổi lựa chọn") {
-            "change"
-        } else if vi.contains("thêm lựa chọn") {
-            "add_option"
-        } else if vi.contains("tham gia cuộc bình chọn") {
-            "vote"
-        } else {
-            continue;
-        };
-        out.push(PollEvent {
-            ts,
-            uid: p
-                .get("uid")
-                .and_then(Value::as_i64)
-                .map(|n| n.to_string())
-                .or_else(|| str_of(&p, "uid").non_empty())
-                .unwrap_or_default(),
-            d_name: str_of(&p, "dName").non_empty().unwrap_or_default(),
-            kind,
-            question: str_of(&p, "question"),
-        });
-    }
-    out.sort_by_key(|e| std::cmp::Reverse(e.ts));
-    out.truncate(limit);
-    out
-}
-
-pub async fn poll_vote(poll_id: i64, option_ids: &[i64]) -> Result<Option<PollInfo>, String> {
-    let v = core().poll_vote(poll_id, option_ids).await?;
-    Ok(parse_poll_value(&v))
-}
-
-pub async fn poll_add_option(
-    poll_id: i64,
-    new_options: &[String],
-    voted_ids: &[i64],
-) -> Result<Option<PollInfo>, String> {
-    let v = core().poll_add_option(poll_id, new_options, voted_ids).await?;
-    Ok(parse_poll_value(&v))
-}
-
-pub async fn poll_lock(poll_id: i64) -> Result<(), String> {
-    core().poll_lock(poll_id).await.map(|_| ())
 }
 
 // ---------------------------------------------------------------------------
@@ -4351,12 +3952,6 @@ pub async fn set_hidden_chat_pin(pin: &str) -> Result<(), String> {
     core().set_hidden_chat_pin(pin).await.map(|_| ())
 }
 
-/// DEBUG: probe no-op `hiddenconvers/add-remove` tới 2 host (conversation thật
-/// + dev-wpa) — xác định host phục vụ endpoint cho tài khoản này.
-pub async fn probe_hidden_hosts() -> String {
-    core().probe_hidden_hosts().await
-}
-
 pub async fn set_mute_duration(tid: &str, mute: bool, duration_sec: i64) -> Result<(), String> {
     core()
         .set_mute(tid, if mute { 1 } else { 3 }, if mute { duration_sec } else { -1 })
@@ -4485,19 +4080,7 @@ pub async fn set_alias(uid: &str, alias: &str) -> Result<(), String> {
     core().set_alias(uid, alias).await.map(|_| ())
 }
 
-pub use zalo_app::media::{FolderSendMeta, PhotoGroupMeta};
-
-pub async fn send_folder(
-    tid: &str,
-    zip_path: &str,
-    folder: &FolderSendMeta,
-) -> Result<(), String> {
-    let res = core().send_folder(tid, zip_path, folder).await.map(|_| ());
-    if res.is_ok() {
-        invalidate_thread_msg_cache(tid);
-    }
-    res
-}
+pub use zalo_app::media::PhotoGroupMeta;
 
 pub async fn send_file(tid: &str, path: &str) -> Result<(), String> {
     let res = core().send_file(tid, path).await.map(|_| ());
@@ -4699,10 +4282,6 @@ pub fn paste_dir() -> std::path::PathBuf {
     shared().core.data_dir.join("paste")
 }
 
-pub fn rich_cache_dir() -> std::path::PathBuf {
-    shared().core.data_dir.join("rich-cache")
-}
-
 /// Parse một row JSON backend thành `Thread` (pure để test): ghim/mute theo
 /// id trần lẫn prefix `g`/`u`, cờ nhóm/OA/cloud/derived và sĩ số nhóm persist.
 fn thread_from_value(v: &Value, pin_ids: &[String], mute_ids: &[String]) -> Thread {
@@ -4889,10 +4468,6 @@ pub async fn friends_list_refresh(force: bool) -> Result<Vec<FriendItem>, String
             phone: str_of(&v, "phone"),
         })
         .collect())
-}
-
-pub async fn probe_all_apis() -> Value {
-    core().probe_all_apis().await
 }
 
 /// Một mục sự kiện thực tế hiển thị trong Trung tâm Thông báo (`rail_tab == 2`).
@@ -7978,13 +7553,6 @@ pub fn preview_text(m: &Message) -> String {
                 }
             } else if m.raw.contains("recommened.user") || m.raw.contains("recommend.user") {
                 "[Danh thiếp]".to_string()
-            } else if let Some(a) = m.attachment.as_ref().filter(|a| a.kind == "bank") {
-                let d = a.detail.trim();
-                if !d.is_empty() && !looks_like_raw_json(d) {
-                    format!("[Ngân hàng] {}", d.chars().take(80).collect::<String>())
-                } else {
-                    "[Tài khoản ngân hàng]".to_string()
-                }
             } else if m.raw.contains("zinstant.bankcard") {
                 "[Tài khoản ngân hàng]".to_string()
             } else if m.raw.contains("recommened.link")
@@ -9000,31 +8568,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_poll_value_reads_options_and_votes() {
-        let v = json!({
-            "poll_detail": {
-                "poll_id": 778899,
-                "question": "Trưa nay ăn gì?",
-                "allow_multi_choices": true,
-                "allow_add_new_option": true,
-                "options": [
-                    { "option_id": 1, "content": "Phở", "votes": 3, "voted": true },
-                    { "option_id": 2, "content": "Bún chả", "votes": 2, "voted": false }
-                ]
-            }
-        });
-        let p = parse_poll_value(&v).expect("poll");
-        assert_eq!(p.poll_id, 778899);
-        assert_eq!(p.question, "Trưa nay ăn gì?");
-        assert!(p.allow_multi);
-        assert!(p.allow_add);
-        assert_eq!(p.options.len(), 2);
-        assert_eq!(p.total_votes, 5);
-        assert!(p.options[0].voted);
-        assert_eq!(p.options[1].content, "Bún chả");
-    }
-
-    #[test]
     fn message_from_row_and_preview_handle_all_14_synced_types() {
         let row = |kind: &str, text: &str, content: &str| {
             message_from_row(&json!({
@@ -9438,7 +8981,7 @@ mod tests {
 
     #[test]
     fn message_from_row_handles_bankcard_contact_caption_and_compacted_rtf() {
-        // 1) zinstant.bankcard -> Attachment kind="bank" với data_url từ bubbleItem fallback.
+        // 1) zinstant.bankcard -> không vẽ thẻ: không attachment/rich, chỉ nhãn chữ kèm lời nhắn.
         let bank_row = json!({
             "msg_type": "chat.webcontent",
             "text": "[Tài khoản ngân hàng]",
@@ -9451,11 +8994,10 @@ mod tests {
             }).to_string(),
         });
         let m_bank = message_from_row(&bank_row);
-        let att_b = m_bank.attachment.expect("bank attachment");
-        assert_eq!(att_b.kind, "bank");
-        assert_eq!(att_b.url, "https://zinst-stc.zadn.vn/static/3m/11845/abc");
-        assert_eq!(att_b.detail, "VCB 0123456789");
+        assert!(m_bank.attachment.is_none());
         assert!(m_bank.rich.is_none());
+        assert_eq!(m_bank.text, "[Tài khoản ngân hàng] VCB 0123456789");
+        assert_eq!(preview_text(&m_bank), "[Tài khoản ngân hàng] VCB 0123456789");
 
         // 2) recommened.user -> lấy đủ phone, qrCodeUrl, gUid fallback và caption.
         let contact_row = json!({

@@ -3933,25 +3933,6 @@ fn norm_text(s: &str) -> String {
     collapse_ws(s).to_lowercase()
 }
 
-/// Ảnh block đầu tiên có URL — fallback khi banner 404 (không để khung trống).
-pub fn fallback_image(blocks: &[RichBlock]) -> Option<String> {
-    blocks.iter().find_map(|b| match b {
-        RichBlock::Image { url, .. } if !url.trim().is_empty() => Some(url.clone()),
-        _ => None,
-    })
-}
-
-/// Chọn banner theo theme: dark shell → ưu tiên biến thể `--theme-dark`
-/// nếu template khai báo, ngược lại bản sáng.
-pub fn banner_for_theme(banner: &str, dark: Option<String>, dark_theme: bool) -> String {
-    if dark_theme {
-        if let Some(d) = dark.filter(|s| !s.trim().is_empty()) {
-            return d;
-        }
-    }
-    banner.to_string()
-}
-
 fn push_unique_block(list: &mut Vec<RichBlock>, block: RichBlock) {
     let dup = match &block {
         RichBlock::Button { label, url, action } => list.iter().any(|b| {

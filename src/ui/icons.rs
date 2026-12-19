@@ -98,7 +98,6 @@ pub enum IconKind {
     PieChart,
     History,
     MapPin,
-    Poll,
     FormatAa,
     Bold,
     Italic,
@@ -311,9 +310,6 @@ pub fn svg_bytes(kind: IconKind) -> &'static [u8] {
         IconKind::MapPin => icon_svg!(
             r#"<path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>"#
         ),
-        IconKind::Poll => icon_svg!(
-            r#"<line x1="6" y1="20" x2="6" y2="14"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="18" y1="20" x2="18" y2="10"/>"#
-        ),
         IconKind::FormatAa => icon_svg!(
             r#"<path d="M3 18L7.5 6 12 18"/><line x1="4.7" y1="14" x2="10.3" y2="14"/><path d="M15 12.5a3 3 0 0 1 5.5 1.5V18"/><path d="M20.5 15.5c-1.8 0-5.5.4-5.5 2a1.7 1.7 0 0 0 1.8 1.5c1.8 0 3.7-1.2 3.7-2.5"/>"#
         ),
@@ -450,7 +446,6 @@ pub const fn icon_path(kind: IconKind) -> &'static str {
         IconKind::PieChart => "icons/pie-chart.svg",
         IconKind::History => "icons/history.svg",
         IconKind::MapPin => "icons/map-pin.svg",
-        IconKind::Poll => "icons/poll.svg",
         IconKind::FormatAa => "icons/format-aa.svg",
         IconKind::Bold => "icons/bold.svg",
         IconKind::Italic => "icons/italic.svg",
@@ -544,7 +539,6 @@ fn icon_from_path(path: &str) -> Option<IconKind> {
         "icons/pie-chart.svg" => IconKind::PieChart,
         "icons/history.svg" => IconKind::History,
         "icons/map-pin.svg" => IconKind::MapPin,
-        "icons/poll.svg" => IconKind::Poll,
         "icons/format-aa.svg" => IconKind::FormatAa,
         "icons/bold.svg" => IconKind::Bold,
         "icons/italic.svg" => IconKind::Italic,
